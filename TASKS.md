@@ -92,6 +92,8 @@
 
 正式 CLI 已支持在专用 Darwin CVD 实例 1 上用 `device start --reconnect-snapshots` 启用此模式，并支持在来宾暂停时通过 `device stop --force` 经 `stop_cvd` 强制停机。2026-11-24 通过 `tests/reconnect_snapshot.py` 完成实机回归。保存后正常关机，重新启动 CVD，加载同名快照后，来宾启动标识、内存和磁盘标记均恢复。保存和加载均关闭旧 ADB 会话，新连接可执行命令。同名保存和加载已删除快照均被拒绝。记录见 `.local-cf/cli-reconnect/result.json`。
 
+2026-11-24 在独立 Darwin CVD 实例 1 上执行 `tests/reconnect_faults.py`。修改停机测试盘上的快照迁移流头后，加载返回 `Error -22 while loading VM state`，QMP 为 `restore-vm`、`running=false`，ADB 为 offline。`device stop --force` 停止宿主并释放端口。另在 SD 卡单独创建快照并拔除 vsock，ADB shell 无法执行命令；`live-reconnect` 后新会话读回随机标记，加载单盘快照被一致性检查拒绝，实例随后正常关机。该用例构造了部分保存后的磁盘状态。报告见 `.local-cf/reconnect-faults/result.json`。
+
 ### 已知问题
 
 00:14 的两次 Cocoa 退出已定位到 AppKit 确认退出。第二个实例此前获得键盘焦点，并出现一次 Apple Event 端口查询。发送方未查明。需要调查复发时，在启动前设置 `CF_COCOA_QUIT_TRACE=1`，检查 `qemu.log` 中的退出路径和可用的发送 PID。

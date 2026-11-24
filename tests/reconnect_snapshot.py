@@ -11,7 +11,7 @@ import sys
 from parity import ROOT, require
 
 
-def run(directory):
+def instance_cli(directory):
     env = dict(os.environ, CF_RUN=str(directory))
 
     def cli(*args, success=True):
@@ -21,6 +21,11 @@ def run(directory):
         require(reply["ok"] == success and (p.returncode == 0) == success, str(reply))
         return reply.get("result", reply.get("error"))
 
+    return cli
+
+
+def run(directory):
+    cli = instance_cli(directory)
     tag = "cf" + secrets.token_hex(8)
     ram, disk = "/dev/" + tag, "/data/local/tmp/" + tag
     initial, changed = secrets.token_hex(16), secrets.token_hex(16)

@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from cvd_host import CvdHost
-from cvd_snapshot import DEVICES, detached, operate, reconnect, snapshots, writable_disks
+from cvd_snapshot import DEVICES, detached, operate, reconnect, remove_channel, snapshots, writable_disks
 
 
 def partial_snapshot_blocks(host):
@@ -22,6 +22,19 @@ def partial_snapshot_blocks(host):
 
 
 class CvdSnapshotTests(unittest.TestCase):
+    def test_busy_channel_removal_retries_only_within_deadline(self):
+        busy = RuntimeError("Chardev 'vsock' is busy")
+        qmp = Mock(side_effect=[busy, None])
+        with patch("cvd_snapshot.time.sleep"):
+            remove_channel(qmp, "vsock", time.monotonic() + 5)
+        self.assertEqual(qmp.call_count, 2)
+        for error, deadline in ((busy, time.monotonic()), (RuntimeError("unknown"), time.monotonic() + 5)):
+            with self.subTest(error=error):
+                qmp = Mock(side_effect=error)
+                with self.assertRaises(RuntimeError):
+                    remove_channel(qmp, "vsock", deadline)
+                qmp.assert_called_once_with("chardev-remove", {"id": "vsock"})
+
     def test_reconnect_retries_only_missing_devices(self):
         present = {"cf-input", "cf-sound"}
         calls = []

@@ -16,6 +16,19 @@ def peripherals(qmp):
     return {entry["name"] for entry in qmp("qom-list", {"path": "/machine/peripheral"})}
 
 
+def remove_channel(qmp, channel, deadline):
+    # 设备从 QOM 消失后，后端仍可能短暂持有字符设备。
+    until = min(deadline, time.monotonic() + 10)
+    while True:
+        try:
+            qmp("chardev-remove", {"id": channel})
+            return
+        except RuntimeError as exc:
+            if f"Chardev '{channel}' is busy" not in str(exc) or time.monotonic() >= until:
+                raise
+            time.sleep(0.15)
+
+
 def reconnect(qmp, sockets, deadline):
     present = peripherals(qmp)
     errors = []
@@ -27,7 +40,7 @@ def reconnect(qmp, sockets, deadline):
             if name in sockets:
                 channel = device["chardev"]
                 if channel in {c["label"] for c in qmp("query-chardev")}:
-                    qmp("chardev-remove", {"id": channel})
+                    remove_channel(qmp, channel, deadline)
                 address = {"type": "unix", "data": {"path": str(sockets[name])}}
                 backend = {"type": "socket", "data": {"server": False, "addr": address}}
                 until = min(deadline, time.monotonic() + 15)
@@ -59,7 +72,7 @@ def detached(qmp, sockets, deadline):
                     raise TimeoutError(f"等待 {name} 拔除超时，请用 doctor 复核并执行 snapshot live-reconnect")
                 time.sleep(0.15)
             if name in sockets:
-                qmp("chardev-remove", {"id": device["chardev"]})
+                remove_channel(qmp, device["chardev"], deadline)
         yield
     except Exception as exc:
         operation_error = exc

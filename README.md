@@ -464,6 +464,8 @@ python3 -B cfctl.py --device darwin-1 device stop
 
 实机回归使用专用实例 1，会启停实例并创建和删除测试快照。用 `python3 -B tests/reconnect_snapshot.py --run "$RECONNECT_RUN"` 复跑。该用例检查跨 CVD 进程重启的快照恢复、来宾启动标识、内存与磁盘标记，以及保存和恢复时的 ADB 重连。已按住的按键、正在播放的音频和其他无线连接的连续性未经验证。
 
+故障回归命令为 `python3 -B tests/reconnect_faults.py --run "$FRESH_RUN"`。`FRESH_RUN` 应为新解包的宿主包和来宾镜像目录。脚本会修改该目录的测试快照，检查加载失败时的 QMP 状态、ADB 状态和强制停机结果，再构造单盘快照并拔除 vsock，检查外设重连与快照一致性校验。运行结束后输出 JSON 报告。
+
 在 Darwin 专用实例上复验磁盘冷恢复时，先在 A 槽写入测试标记，正常关闭 Android，等待 kernel.log 出现 `reboot: Power down`，然后对实例 2 执行 `stop_cvd` 并确认 6521 已关闭。在同一 APFS 卷用 `cp -cp` 复制 `cuttlefish_runtime.2` 下的 `overlay.img`、`persistent_composite_overlay.img` 和 `sdcard_overlay.img`。保留原运行目录与基盘路径。完成升级和合并后再次正常关机，将升级后的三个写入层移到另一个空目录，再将同一次冷备份的三个文件复制回原路径。启动后同时核对 `sys.boot_completed`、构建指纹、槽位与测试标记。
 
 停机的专用实例也可使用以下冷恢复回归。脚本创建随机标记，保留恢复前后的写入层，验证恢复后的指纹、槽位和标记，并正常关机。备份目录须位于运行目录所在的文件系统。要在升级前后验证旧版本恢复，从 14781626 初态启动此回归，并追加 `--ota "$OTA_14818820"`。
