@@ -256,7 +256,13 @@ def serial_echo(directory, deadline):
 @contextmanager
 def qmp_connection(path, deadline):
     with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(max(0.001, deadline - time.monotonic()))
+        def set_remaining_timeout():
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("QMP 操作超时")
+            conn.settimeout(left)
+
+        set_remaining_timeout()
         if len(os.fsencode(path)) >= 104:
             # Darwin 的 sockaddr_un.sun_path 只有 104 字节。
             with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
@@ -267,10 +273,7 @@ def qmp_connection(path, deadline):
             conn.connect(str(path))
         with conn.makefile("rb") as stream:
             def receive():
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError("QMP 响应超时")
-                conn.settimeout(left)
+                set_remaining_timeout()
                 return json.loads(stream.readline())
 
             greeting = receive()
@@ -282,7 +285,9 @@ def qmp_connection(path, deadline):
                 request = {"execute": command, "id": command}
                 if arguments is not None:
                     request["arguments"] = arguments
-                conn.sendall(json.dumps(request).encode() + b"\n")
+                payload = json.dumps(request).encode() + b"\n"
+                set_remaining_timeout()
+                conn.sendall(payload)
                 while True:
                     msg = receive()
                     if msg.get("id") == command:

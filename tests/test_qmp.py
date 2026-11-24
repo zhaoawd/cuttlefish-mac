@@ -1,3 +1,5 @@
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -5,7 +7,22 @@ import tempfile
 import time
 import unittest
 
-from cfctl import LOCAL, qmp_status
+from unittest.mock import patch
+
+from cfctl import LOCAL, qmp_connection, qmp_status
+
+
+class QmpDeadlineTests(unittest.TestCase):
+    def test_expired_command_is_not_sent(self):
+        with patch("cfctl.socket.socket") as factory, patch("cfctl.time.monotonic", return_value=1) as clock:
+            peer = factory.return_value.__enter__.return_value
+            peer.makefile.return_value = io.BytesIO(b'{"QMP":{}}\n{"id":"qmp_capabilities","return":{}}\n')
+            with qmp_connection(Path("/tmp/test-monitor"), 5) as execute:
+                clock.return_value = 5
+                with self.assertRaises(TimeoutError):
+                    execute("human-monitor-command", {"command-line": "loadvm checkpoint"})
+            commands = [json.loads(call.args[0])["execute"] for call in peer.sendall.call_args_list]
+            self.assertEqual(commands, ["qmp_capabilities"])
 
 
 @unittest.skipUnless(os.environ.get("CF_TEST_QMP") == "1", "需要本机 QEMU、HVF 和已解包的 Android 内核")
