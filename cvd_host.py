@@ -61,6 +61,8 @@ class CvdHost:
         self.port = 6520
         self.serial = None
         self.monitor = None
+        self.vm_manager = None
+        self.crosvm_socket = None
         if self.config.exists():
             config = json.loads(self.config.read_text())
             item = config.get("instances", {}).get("1", {})
@@ -71,12 +73,17 @@ class CvdHost:
                 raise ValueError("Cuttlefish 配置指向其他运行目录")
             if platform.system() == "Linux" and set(config["instances"]) != {"1"}:
                 raise ValueError("Linux 运行目录须仅包含 Cuttlefish 实例 1")
+            self.vm_manager = item.get("vm_manager") or config.get("vm_manager", "qemu_cli")
             self.port = item["adb_host_port"]
             self.serial = item["serial_number"]
             if type(self.port) != int or not 1 <= self.port <= 65535 or not self.serial:
                 raise ValueError("Cuttlefish 的 ADB 配置无效")
             if config.get("instances_uds_dir"):
-                self.monitor = Path(config["instances_uds_dir"]) / "cvd-1/internal/qemu_monitor.sock"
+                internal = Path(config["instances_uds_dir"]) / "cvd-1/internal"
+                if self.vm_manager == "crosvm":
+                    self.crosvm_socket = internal / "crosvm_control.sock"
+                else:
+                    self.monitor = internal / "qemu_monitor.sock"
 
     def darwin_processes(self, device):
         def pids(*args):
@@ -141,8 +148,21 @@ class CvdHost:
         vm = any(name in ("qemu-system-aarch64", "qemu-system-aar") and belongs(p)
                  for p, (_, name) in procs.items())
         owner = bool(listeners) and all(belongs(p) for p in listeners)
-        return dict(host_running=bool(roots), qemu=vm, owns_port=owner,
-                    conflict=foreign or bool(listeners and not owner))
+        state = dict(host_running=bool(roots), qemu=vm, owns_port=owner,
+                     conflict=foreign or bool(listeners and not owner))
+        if self.vm_manager == "crosvm":
+            state["crosvm"] = False
+            for pid, (_, name) in procs.items():
+                if name != "crosvm" or not belongs(pid) or not self.crosvm_socket:
+                    continue
+                try:
+                    argv = (Path("/proc") / pid / "cmdline").read_bytes().split(b"\0")
+                except (PermissionError, FileNotFoundError, ProcessLookupError):
+                    continue
+                if b"run" in argv and os.fsencode(f"--socket={self.crosvm_socket}") in argv:
+                    state["crosvm"] = True
+                    break
+        return state
 
     @staticmethod
     def client_environment():
@@ -173,18 +193,26 @@ class CvdHost:
                     raise ValueError("启用重连快照前请先正常关闭实例")
                 mode.mkdir(mode=0o700, exist_ok=True)
             if action == "start":
+                if platform.system() == "Linux":
+                    manager = os.environ.get("CF_LINUX_VM_MANAGER", self.vm_manager or "qemu_cli")
+                    if manager not in ("qemu_cli", "crosvm"):
+                        raise ValueError("CF_LINUX_VM_MANAGER 需要 qemu_cli 或 crosvm")
+                    if self.vm_manager and manager != self.vm_manager:
+                        raise ValueError("切换 VM 管理器需要独立的 CF_RUN 目录")
                 # 使用当前用户的 ADB 密钥，包括从节点重启或宿主已启动的状态恢复时。
                 d.run(["adb", "-L", "tcp:localhost:5037", "start-server"], env=self.client_environment())
                 if not state["host_running"]:
                     if platform.system() == "Darwin":
                         cmd = [ROOT / "cf.sh", "start"]
                     else:
-                        cmd = [self.run / "bin/launch_cvd", "--daemon", "--base_instance_num=1",
-                               "--vm_manager=qemu_cli", "--gpu_mode=guest_swiftshader",
-                               "--start_webrtc=true", "--vsock_guest_cid=16",
-                               "--cpus=2", "--memory_mb=3072", "--report_anonymous_usage_stats=n"]
                         accel = os.environ.get("CF_LINUX_ACCEL", "kvm")
                         virt_wifi = os.environ.get("CF_KVM_VIRT_WIFI") == "1"
+                        if manager == "crosvm" and (accel != "kvm" or os.environ.get("CF_KVM_HUGETLBFS") or virt_wifi):
+                            raise ValueError("crosvm 需要 KVM，并使用独立于 QEMU 的内存和网络配置")
+                        cmd = [self.run / "bin/launch_cvd", "--daemon", "--base_instance_num=1",
+                               f"--vm_manager={manager}", "--gpu_mode=guest_swiftshader",
+                               "--start_webrtc=true", "--vsock_guest_cid=16",
+                               "--cpus=2", "--memory_mb=3072", "--report_anonymous_usage_stats=n"]
                         if virt_wifi and accel != "kvm":
                             raise ValueError("CF_KVM_VIRT_WIFI 需要 Linux KVM")
                         if accel == "tcg":
@@ -217,7 +245,7 @@ class CvdHost:
                     raise RuntimeError("未找到所选 Cuttlefish 宿主进程")
             else:
                 identity = d.status()
-                if (identity["conflict"] or not identity["host_running"] or not identity["qemu"]
+                if (identity["conflict"] or not identity["host_running"] or not (identity["qemu"] or identity.get("crosvm"))
                         or not identity["owns_port"] or not identity.get("serial_matches")):
                     raise RuntimeError(f"{d.name} 的 ADB 未就绪：{identity}")
                 log = self.directory / "logs/kernel.log"

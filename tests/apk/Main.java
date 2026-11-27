@@ -28,5 +28,9 @@ public class Main extends Activity {
         layout.addView(button);
         layout.addView(field);
         setContentView(layout);
+        if (getIntent().getBooleanExtra("focus_input",false)) {
+            field.setFocusableInTouchMode(true);
+            field.requestFocus();
+        }
     }
 }

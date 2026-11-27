@@ -1,0 +1,8 @@
+[Unit]
+Description=Record failure of %i in the local node alert journal
+
+[Service]
+Type=oneshot
+SyslogIdentifier=cf-node-alert
+SyslogLevel=err
+ExecStart=/usr/bin/echo unit=%i result=${MONITOR_SERVICE_RESULT} exit_code=${MONITOR_EXIT_CODE} status=${MONITOR_EXIT_STATUS} invocation=${MONITOR_INVOCATION_ID}

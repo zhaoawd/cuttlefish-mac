@@ -11,7 +11,7 @@ if [[ -z "${JAVA_HOME:-}" && -d "/Applications/Android Studio.app/Contents/jbr/C
 fi
 export PATH="${JAVA_HOME:+$JAVA_HOME/bin:}$PATH"
 mkdir -p classes dex
-javac --release 8 -cp "$android" -d classes "$src/Main.java" "$src/MediaProbe.java" "$src/NetworkProbe.java" "$src/BluetoothProbe.java"
+javac --release 8 -cp "$android" -d classes "$src"/*.java
 "$tools/d8" --min-api 28 --lib "$android" --output dex classes/dev/cuttlefish/cfctl/fixture/*.class
 for key in primary secondary; do
   keytool -genkeypair -alias dev -keystore "$key.p12" -storepass testonly -keypass testonly \
@@ -35,3 +35,16 @@ XML
 "$tools/aapt2" link --manifest split.xml -I "$android" --version-code 2 -o split-raw.apk
 "$tools/zipalign" -f 4 split-raw.apk split-aligned.apk
 "$tools/apksigner" sign --ks primary.p12 --ks-pass pass:testonly --out split.apk split-aligned.apk
+if [[ "${CF_BUILD_WINDOW_PEER:-0}" == 1 ]]; then
+  names=(windowpeer)
+  if [[ "${CF_BUILD_THIRD_WINDOW:-0}" == 1 ]]; then names+=(windowthird); fi
+  for pkg in "${names[@]}"; do
+    out=${pkg#window}
+    "$tools/aapt2" link --manifest "$src/AndroidManifest.xml" -I "$android" \
+      --rename-manifest-package "dev.cuttlefish.cfctl.$pkg" \
+      --version-code 1 --version-name 1 -o "$out-raw.apk"
+    (cd dex && zip -q "../$out-raw.apk" classes.dex)
+    "$tools/zipalign" -f 4 "$out-raw.apk" "$out-aligned.apk"
+    "$tools/apksigner" sign --ks primary.p12 --ks-pass pass:testonly --out "$out.apk" "$out-aligned.apk"
+  done
+fi

@@ -1,0 +1,15 @@
+[Unit]
+Description=Shared Cuttlefish gateway
+After=network.target
+
+[Service]
+EnvironmentFile=%h/.config/cf-shared/node.env
+ExecStart=/usr/bin/env ${CF_GATEWAY} -run ${CF_RUN} -cfctl ${CF_CLI} -accounts ${CF_ACCOUNTS} $CF_GATEWAY_ARGS
+# The Android lifecycle is managed separately using cfctl device stop.
+KillMode=process
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

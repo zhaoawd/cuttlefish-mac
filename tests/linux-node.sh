@@ -1,8 +1,8 @@
 #!/bin/bash
 # 在专用 Debian ARM64 测试节点内执行。使用独立运行目录保存镜像和写入层。
 set -euo pipefail
-if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --kvm-hugepages) || $(uname -sm) != 'Linux aarch64' ]]; then
-  echo "请在专用 Debian ARM64 节点中运行 bash tests/linux-node.sh [--kvm-hugepages]" >&2
+if [[ $# -gt 1 || (${1:-} != "" && ${1:-} != --kvm-hugepages && ${1:-} != --crosvm-shmem-thp) || $(uname -sm) != 'Linux aarch64' ]]; then
+  echo "请在专用 Debian ARM64 节点中运行 bash tests/linux-node.sh [--kvm-hugepages|--crosvm-shmem-thp]" >&2
   exit 2
 fi
 target="$HOME/cvd-qa"
@@ -55,4 +55,13 @@ if [[ ${1:-} == --kvm-hugepages ]]; then
   fi
   (( $(cat "$pool") >= 1536 )) || { echo "未能预留 3072 MiB 大页内存" >&2; exit 1; }
   printf 'CF_KVM_HUGETLBFS=%s\n' "$pages"
+fi
+
+if [[ ${1:-} == --crosvm-shmem-thp ]]; then
+  # 在专用嵌套测试节点上启用；内核在节点重启时恢复默认策略。
+  policy=/sys/kernel/mm/transparent_hugepage/shmem_enabled
+  grep -qw force "$policy"
+  cat "$policy"
+  echo force | sudo tee "$policy" >/dev/null
+  grep -F '[force]' "$policy"
 fi

@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 import socket
@@ -6,10 +7,27 @@ import sys
 import tempfile
 import unittest
 
+from unittest.mock import patch
+
+import phone
 from cfctl import qmp_status
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class PhoneDisplayTests(unittest.TestCase):
+    def test_cocoa_requests_bgra_and_headless_keeps_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for filename in ("kernel", "initrd", "userdata-overlay.qcow2", "persistent.raw", "system.qcow2"):
+                (directory / filename).touch()
+            for display, expected in (("cocoa", "cocoa,use-bgra=on"), ("none", "none")):
+                with self.subTest(display=display), patch.object(phone, "PHONE", directory), \
+                        patch.dict(os.environ, CF_PHONE_DISPLAY=display), patch("phone.subprocess.Popen") as popen:
+                    phone.start_vm(None, None)
+                    args = popen.call_args.args[0]
+                    self.assertEqual(args[args.index("-display") + 1], expected)
 
 
 @unittest.skipUnless(os.environ.get("CF_TEST_PHONE") and os.environ.get("GUEST_ZIP"),
@@ -24,8 +42,16 @@ class PhoneTest(unittest.TestCase):
                 port.bind(("127.0.0.1", 0))
                 adb_port = port.getsockname()[1]
             env = dict(os.environ, CF_PHONE=str(phone), CF_ADB_PORT=str(adb_port), CF_PHONE_DISPLAY="cocoa")
-            subprocess.run([sys.executable, "-B", ROOT / "prepare_phone.py", archive, phone],
+            prepare = [sys.executable, "-B", ROOT / "prepare_phone.py", archive, phone]
+            if os.environ.get("CF_TEST_IMAGE_SHA256"):
+                prepare += ["--sha256", os.environ["CF_TEST_IMAGE_SHA256"]]
+            subprocess.run(prepare,
                            env=env, check=True, timeout=360)
+            metadata = json.loads((phone / "image-source.json").read_text())
+            if os.environ.get("CF_TEST_IMAGE_SHA256"):
+                self.assertEqual(metadata["sha256"], os.environ["CF_TEST_IMAGE_SHA256"])
+            fixture = os.environ.get("CF_FIXTURE_APK")
+            adb = ["adb", "-s", f"127.0.0.1:{adb_port}"]
             cmd = [sys.executable, "-B", ROOT / "phone.py"]
             try:
                 subprocess.run(cmd + ["start"], env=env, check=True, timeout=280)
@@ -35,10 +61,17 @@ class PhoneTest(unittest.TestCase):
                 check = subprocess.check_output(cmd + ["verify"], env=env, text=True, timeout=45)
                 self.assertIn("com.android.settings/", check)
                 self.assertIn("sys.boot_completed=1", check)
+                if fixture:
+                    subprocess.run([*adb, "install", fixture], check=True, timeout=45)
+                subprocess.run([*adb, "shell", "touch", "/data/local/tmp/cf-first-run"], check=True, timeout=10)
                 subprocess.run(cmd + ["stop"], env=env, check=True, timeout=75)
                 previous = (phone / "boot.log").read_bytes()
                 env["CF_PHONE_DISPLAY"] = "none"
                 subprocess.run(cmd + ["start"], env=env, check=True, timeout=280)
+                subprocess.run([*adb, "shell", "test", "-f", "/data/local/tmp/cf-first-run"], check=True, timeout=10)
+                if fixture:
+                    self.assertIn(b"package:",subprocess.check_output(
+                        [*adb, "shell", "pm", "path", "dev.cuttlefish.cfctl.fixture"], timeout=10))
                 self.assertEqual((phone / "boot.previous.log").read_bytes(), previous)
                 pid = (phone / "qemu.pid").read_text().strip()
                 argv = subprocess.check_output(["ps", "-ww", "-p", pid, "-o", "command="], text=True)

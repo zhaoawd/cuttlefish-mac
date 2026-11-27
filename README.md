@@ -30,7 +30,8 @@ hdiutil attach "$PWD/.local-cf/aosp.sparsebundle" -mountpoint "$PWD/.local-cf/ao
 ```sh
 export GUEST_ZIP="$PWD/.local-cf/aosp-volume/guest/aosp_cf_arm64_only_phone-img-14781626.zip"
 export CF_PHONE="$PWD/.local-cf/aosp-volume/phone-new"
-python3 -B prepare_phone.py "$GUEST_ZIP" "$CF_PHONE"
+export GUEST_SHA256=e6bdd6ec3a3e20112bccc477a24b397fec3cb78e8aef5390bdddc8f12f77467b  # 构建 14781626
+python3 -B prepare_phone.py "$GUEST_ZIP" "$CF_PHONE" --sha256 "$GUEST_SHA256"
 python3 -B phone.py start
 ```
 
@@ -61,6 +62,25 @@ python3 -B cfctl.py --device original screen capture result.png
 | `doctor` | 报告磁盘可用空间、ADB 和串口回显，查询新启动实例的 QMP 运行状态和块设备。原有进程继续运行时，缺少该接口会显示 `"qmp": null`。 |
 
 全局参数放在子命令前，例如 `python3 -B cfctl.py --json --timeout 60 --device original device wait`。JSON 返回 `ok` 和 `result` 或 `error`，操作失败返回非零退出码。应用安装保留 Android 返回的签名或版本错误。
+
+### Mac 上的应用独立窗口
+
+只使用独立应用窗口时，可从关机状态执行 `python3 -B cfctl.py --device recovered device start --app-windows`。此模式保留 Android 主显示器，QEMU 在后台运行。新建的应用窗口默认使用 VP8 和本机 ADB forward。需要 Cocoa 整屏时可正常关机后使用 `device start` 启动。已有的 Cocoa 实例收到 `--app-windows` 请求时会提示切换条件。
+
+该模式依次把前三个窗口放在主显示器的左侧、中央和右侧，关闭后释放位置。可用 `--placement left|center|right` 指定新窗口的位置。实际可见宽度取决于宿主桌面和应用纵横比；初始定位只设置坐标。第四个及后续窗口在三个位置均被占用时使用系统默认位置。
+
+在 Mac 图形会话中，先启动所选实例。以下示例的第二个应用使用已安装的仓库测试 APK。打开两个终端，各运行一次 `window open`，每条命令保持前台运行直到对应窗口关闭。
+
+```sh
+python3 -B cfctl.py --device recovered window open com.android.settings
+python3 -B cfctl.py --device recovered window open dev.cuttlefish.cfctl.fixture
+```
+
+可在 `window open 包名` 后加 `--video-codec h264` 或 `--video-codec vp8` 指定新窗口的编码格式。当前测试镜像使用 Android 软件编码；在本机 scrcpy 5.0.1 上，H.264 可用 VideoToolbox 解码，VP8 使用软件解码。[运行条件与帧率](PERFORMANCE.md#2026-11-26-mac-三窗的渲染编码和等待)
+
+此入口使用 scrcpy 的新虚拟显示器和随窗口调整分辨率功能。包名须已安装且有可启动的 Activity；可从 `app list` 查看已安装的软件包。`window list` 仅列出有启动 Activity 的包。再次 `window open` 会聚焦已有窗口；`window close 包名` 关闭指定窗口。首次聚焦或关闭时使用 Xcode 命令行工具编译本地窗口助手。焦点切换可能需要授予 macOS 辅助功能权限。新窗口可指定 `--size 720x1280 --dpi 320`。可选的 `--max-fps 35` 设置捕获帧率上限，对已经打开的窗口需关闭后重新打开才生效。每个窗口有独立显示目标，默认关闭音频转发。独立窗口与 Cocoa 整屏共用同一 Android 实例。该命令仅在本地 CLI 提供。
+
+开发环境使用 Apple Silicon 的 [scrcpy 5.0.1 官方包](https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/macos.md)。将校验通过的归档解包到 `.local-cf/tools/` 后，CLI 会读取 `.local-cf/tools/scrcpy-macos-aarch64-v5.0.1/scrcpy`。也可使用 PATH 中支持 `--new-display` 和 `--flex-display` 的 scrcpy。
 
 ### Unicode 输入与 v2rayNG 离线回归
 
@@ -320,6 +340,19 @@ python3 -B tests/parity.py compare "$DARWIN_RESULT/result.json" "$LINUX_RESULT/r
 CF_TEST_DARWIN_CYCLE=1 python3 -B -m unittest discover -s tests -p test_cvd.py -v
 ```
 
+### Linux WebRTC 测试实例
+
+需要验证 Web 显示时，可在已经单独解包宿主工具和镜像的 Linux ARM64/KVM 运行目录选择 crosvm。首次启动读取 `CF_LINUX_VM_MANAGER`，已有运行目录沿用记录的管理器。切换管理器需另备运行目录，实例 1 共用的端口须空闲。crosvm 使用自己的内存和网络配置。下例中的 `CF_RUN` 指向已准备的独立测试目录。
+
+```sh
+env -u CF_KVM_HUGETLBFS -u CF_KVM_VIRT_WIFI CF_LINUX_VM_MANAGER=crosvm CF_LINUX_ACCEL=kvm \
+  python3 -B cfctl.py --timeout 1200 --device linux-1 device start
+python3 -B cfctl.py --device linux-1 device status
+python3 -B cfctl.py --device linux-1 device stop
+```
+
+在本机专用 Lima 节点，先运行 `bash tests/linux-node.sh --crosvm-shmem-thp`。此选项将节点的共享内存透明大页策略设为 `force`，外层节点重启后恢复内核默认值。已在这一配置上验证 Android 启动、两次浏览器连接、触控、键盘和 Opus 音频。同一 Mac 作为浏览器客户端、Lima 作为服务端的 HTTPS 联调已通过，实际选中的媒体候选为 Mac 局域网地址上的 TCP 8791。跨物理设备的内网验收仍待进行。共享服务的构建、启动、管理及备份见[共享网关说明](shared/README.md)。QEMU 的既有设备回归继续使用 `qemu_cli`。完整架构、实施状态和复跑入口见[平台 TODO](TODO.md)，分场景实测和验证限制见[性能报告](PERFORMANCE.md)。
+
 ### 在 Apple Silicon 本机部署 Linux 对照节点
 
 本机采用 Lima 2.3.0、Virtualization.framework 和 Debian 13 ARM64。模板请求 4 个虚拟 CPU、6 GiB 内存和 40 GiB 稀疏磁盘。Mac 须支持嵌套虚拟化。在节点内运行的准备脚本检查 KVM API，安装 Cuttlefish 宿主依赖，并将专用 Btrfs 文件系统挂载到 `$HOME/cvd-qa`。QEMU 组装原始磁盘会写入大量零数据，运行目录使用 Zstandard 压缩。设备 ZIP 和两个宿主包均应保存在版本库之外或被忽略的目录内。
@@ -473,3 +506,11 @@ python3 -B cfctl.py --device darwin-1 device stop
 ```sh
 python3 -B tests/ota_cold_restore.py --run "$OTA_CVD_RUN" --out "$NEW_CHECKPOINT_DIR"
 ```
+
+### Mac 图形应用启动器和文本编辑
+
+`python3 -B cfctl.py --device perf-baseline window launcher` 打开原生搜索框。输入包名片段后选择独立窗口或 Android 主显示器；同一包已有独立窗口时会聚焦。命令行可用 `--search` 预填筛选值。
+
+当应用无法使用次显示器时，在启动器选择“在主显示器打开”。以 `device start --app-windows` 启动的直启实例会按需打开 Android 显示器 0 的 scrcpy 镜像。同一实例再次选择主显示器时复用该 Mac 窗口。关闭镜像窗口后，Android 继续运行。启动器会在宿主窗口出现后返回。
+
+对于普通 Android EditText，可在独立窗口中聚焦输入框，再执行 `python3 -B cfctl.py --device perf-baseline window edit 包名`。该入口使用 Mac 原生文本框编辑完整文本，提交后由来宾辅助组件核对显示器、窗口、包名、字段与原有文本。取消时保留原值。使用前需通过 `android/text/build.sh` 构建并安装对应版本的 text.apk。

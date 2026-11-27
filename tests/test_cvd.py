@@ -68,6 +68,37 @@ class CvdTests(unittest.TestCase):
                     patch.object(Path, "readlink", return_value=Path("/other/cuttlefish/instances/cvd-1")):
                 self.assertTrue(host.processes(d)["conflict"])
 
+    def test_crosvm_android_process_is_distinct_from_access_point(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host = CvdHost(Path(tmp))
+            host.vm_manager = "crosvm"
+            host.crosvm_socket = Path("/tmp/test/internal/crosvm_control.sock")
+            rows = "10 1 run_cvd\n11 10 crosvm\n12 10 socket_vsock_pr"
+            with patch("cvd_host.platform.system", return_value="Linux"), \
+                    patch.object(Path, "readlink", return_value=host.directory):
+                for name, expected in (("ap_control.sock", False), ("crosvm_control.sock", True)):
+                    d = Mock()
+                    d.run.side_effect = [rows, "12"]
+                    argv = b"crosvm\0run\0--socket=/tmp/test/internal/" + name.encode() + b"\0"
+                    with self.subTest(name=name), patch.object(Path, "read_bytes", return_value=argv):
+                        state = host.processes(d)
+                        self.assertEqual(state["crosvm"], expected)
+                        self.assertFalse(state["qemu"])
+                        self.assertTrue(state["owns_port"])
+
+    def test_existing_run_cannot_change_vm_manager(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            host = CvdHost(Path(tmp))
+            host.vm_manager = "qemu_cli"
+            device = cfctl.Device.__new__(cfctl.Device)
+            device.deadline = float("inf")
+            with patch.dict(os.environ, CF_LINUX_VM_MANAGER="crosvm"), \
+                    patch("cvd_host.platform.system", return_value="Linux"), \
+                    patch.object(device, "run"), \
+                    patch.object(host, "processes", return_value=dict(conflict=False, host_running=False)), \
+                    self.assertRaisesRegex(ValueError, "独立的 CF_RUN"):
+                host.lifecycle(device, "start")
+
     def test_serial_mismatch_blocks_uninstall_and_shutdown(self):
         for command in (["app", "uninstall", "example.fixture"], ["device", "stop"]):
             with self.subTest(command=command), tempfile.TemporaryDirectory() as tmp:

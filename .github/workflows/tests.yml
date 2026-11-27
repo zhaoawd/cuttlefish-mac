@@ -16,3 +16,22 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s tests -v
+
+  shared:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: shared/go.mod
+          cache-dependency-path: shared/go.sum
+      - run: go test -race -count=1 ./...
+        working-directory: shared
+      - run: go build ./...
+        working-directory: shared
+        env:
+          CGO_ENABLED: '0'
+          GOOS: linux
+          GOARCH: arm64

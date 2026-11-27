@@ -60,7 +60,7 @@ def start_vm(console_input, boot_log):
     args = [
         str(QEMU / "qemu-system-aarch64"), "-name", f"Cuttlefish Android 16 (ADB {ADB_PORT})",
         "-machine", "virt,accel=hvf,gic-version=3", "-cpu", "host", "-smp", "4", "-m", "3072",
-        "-nodefaults", "-display", display,
+        "-nodefaults", "-display", "cocoa,use-bgra=on" if display == "cocoa" else display,
         "-monitor", "none", "-qmp", "unix:.control/qmp.sock,server=on,wait=off",
         "-pidfile", str(PHONE / "qemu.pid"),
         "-serial", "null", "-no-reboot",
@@ -85,17 +85,27 @@ def start_vm(console_input, boot_log):
                                 stderr=log, start_new_session=True)
 
 
-def vm_running(directory=PHONE):
+def vm_command(directory=PHONE):
     pidfile = directory / "qemu.pid"
     if not pidfile.is_file():
-        return False
+        return ""
     pid = pidfile.read_text().strip()
     if not pid.isdecimal():
-        return False
-    state = subprocess.run(["ps", "-o", "command=", "-p", pid], capture_output=True, text=True)
+        return ""
+    state = subprocess.run(["ps", "-ww", "-o", "command=", "-p", pid], capture_output=True, text=True)
     persist, fmt = persistent_disk(disk_directory(directory))
-    return (state.returncode == 0 and "qemu-system-aarch64" in state.stdout
-            and f"id=persist,format={fmt},file={persist} " in state.stdout)
+    if (state.returncode == 0 and "qemu-system-aarch64" in state.stdout
+            and f"id=persist,format={fmt},file={persist} " in state.stdout):
+        return state.stdout
+    return ""
+
+
+def vm_running(directory=PHONE):
+    return bool(vm_command(directory))
+
+
+def vm_headless(directory):
+    return " -display none " in vm_command(directory)
 
 
 def launch_and_connect():

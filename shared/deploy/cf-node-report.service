@@ -1,0 +1,10 @@
+[Unit]
+Description=Record Cuttlefish node status and check available disk space
+OnFailure=cf-node-alert@%n.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/cf-shared/node.env
+ExecStartPre=/usr/bin/test -d ${CF_RUN}/.cf-shared
+ExecStart=/usr/bin/python3 -B ${CF_REPORT} --run ${CF_RUN} --cfctl ${CF_CLI} --minimum-gib ${CF_MINIMUM_GIB} --output ${CF_RUN}/.cf-shared/node-inventory.report
+UMask=0077

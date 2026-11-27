@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 
 from cvd_host import CvdHost, NAME as CVD_NAME, tcp_listeners, run_directory
 from instance_store import BUILTINS, LOCAL, OVERLAY, clone, delete_clone, devices, lock, snapshot, valid_name
-from phone import ROOT, disk_directory, persistent_disk, vm_running
+from phone import ROOT, disk_directory, persistent_disk, vm_headless, vm_running
 
 LOCAL_ADB = ["adb", "-H", "127.0.0.1", "-P", "5037"]
 
@@ -86,7 +86,8 @@ class Device:
             if self.cvd and owner and state == "device":
                 actual = self.adb("shell", "getprop", "ro.serialno", limit=probe_timeout)
                 extra["serial_matches"] = actual == self.cvd.serial
-            if running and owner and not extra.get("conflict") and state == "device" and extra.get("serial_matches", True):
+            if ((running or extra.get("crosvm")) and owner and not extra.get("conflict")
+                    and state == "device" and extra.get("serial_matches", True)):
                 boot = self.adb("shell", "getprop", "sys.boot_completed", limit=probe_timeout) == "1"
         except subprocess.TimeoutExpired:
             if state == "unknown":
@@ -111,13 +112,14 @@ class Device:
                 raise TimeoutError("等待设备启动超时")
             time.sleep(min(0.5, remaining))
 
-    def launch(self, package):
+    def launch(self, package, display=None):
         component = self.shell("cmd", "package", "resolve-activity", "--brief",
                                "-a", "android.intent.action.MAIN", "-c",
                                "android.intent.category.LAUNCHER", "-p", package).splitlines()
         if not component or not component[-1].startswith(package + "/"):
             raise RuntimeError(f"{package} 缺少启动 Activity")
-        result = self.shell("am", "start", "-W", "-n", component[-1])
+        target = [] if display is None else ["--display", str(display)]
+        result = self.shell("am", "start", "-W", *target, "-n", component[-1])
         if "Status: ok" not in result.splitlines():
             raise RuntimeError(result)
         return result
@@ -464,6 +466,9 @@ def execute(args, *, artifacts=None):
         raise ValueError("请用 --device 指定实例")
     d = Device(args.device, args.timeout)
     action = args.action
+    app_windows = args.group == "device" and action == "start" and args.app_windows
+    if app_windows and (d.cvd or sys.platform != "darwin"):
+        raise ValueError("--app-windows 仅适用于 Mac 直启实例")
     if args.group == "device" and action == "stop" and args.force:
         if d.cvd:
             return d.cvd.lifecycle(d, action, force=True)
@@ -492,12 +497,16 @@ def execute(args, *, artifacts=None):
             if action == "stop":
                 d.ready()
             elif vm_running(d.directory):
+                if app_windows and not vm_headless(d.directory):
+                    raise ValueError("当前实例已使用 Cocoa 主窗口，请先正常关机再切换到独立窗口模式")
                 state = d.status()
                 if state["boot_completed"]:
                     return state
                 if not state["owns_port"]:
                     raise RuntimeError("QEMU 进程未持有所选端口")
             env = dict(os.environ, CF_PHONE=str(d.directory), CF_ADB_PORT=str(d.port))
+            if app_windows:
+                env["CF_PHONE_DISPLAY"] = "none"
             for key in ("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT",
                         "CF_API_TOKEN"):
                 env.pop(key, None)
@@ -519,6 +528,9 @@ def execute(args, *, artifacts=None):
         except (TimeoutError, subprocess.TimeoutExpired) as exc:
             directory = d.cvd.run if d.cvd else LOCAL
             raise UiTimeout(d, action, artifacts or directory / "artifacts") from exc
+    if args.group == "window":
+        from desktop_windows import window_command
+        return window_command(d, args)
     d.ready()
     if args.group == "app":
         if action == "install":
@@ -571,6 +583,7 @@ def parser():
 
     device = actions("device", "list status wait start stop clone delete")
     device["start"].add_argument("--reconnect-snapshots", action="store_true", help="为此 Darwin CVD 运行目录启用重连快照")
+    device["start"].add_argument("--app-windows", action="store_true", help="启动 Mac 直启实例，仅通过独立应用窗口显示")
     device["stop"].add_argument("--force", action="store_true", help="跳过 Android 关机并强制停止实例")
     device["clone"].add_argument("name")
     device["clone"].add_argument("--port", type=int)
@@ -601,6 +614,19 @@ def parser():
     groups.add_parser("logs").add_argument("--lines", type=int, default=100)
     groups.add_parser("shell").add_argument("command", nargs=argparse.REMAINDER)
     groups.add_parser("doctor")
+    window = actions("window", "open list close launcher edit")
+    window["launcher"].add_argument("--search", default="", help="筛选包名")
+    window["launcher"].add_argument("--main-display", action="store_true", help="在 Android 主显示器启动")
+    window["open"].add_argument("package")
+    window["close"].add_argument("package")
+    window["edit"].add_argument("package")
+    window["open"].add_argument("--size", default="720x1280")
+    window["open"].add_argument("--dpi", type=int)
+    window["open"].add_argument("--max-fps", type=int, help="限制新窗口的捕获帧率")
+    window["open"].add_argument("--video-codec", choices=("h264", "vp8"), help="选择独立窗口的视频编码格式")
+    window["open"].add_argument("--placement", choices=("left", "center", "right"), help="新窗口在主显示器的初始位置")
+    window["open"].add_argument("--print-fps", action="store_true", help="输出 scrcpy 的呈现帧率")
+    window["open"].add_argument("--verbose", action="store_true")
     return cli
 
 

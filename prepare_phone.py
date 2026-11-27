@@ -1,6 +1,8 @@
 """将指定 Android CI 镜像组装为 phone.py 使用的磁盘、内核和 initrd。"""
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -63,7 +65,27 @@ def write_disk(path, partitions):
         disk.write(entries + header(last, 1, last - 32))
 
 
-def prepare(archive, aosp, destination, unpacker, qemu_img):
+def prepare(archive, aosp, destination, unpacker, qemu_img, expected_sha256=None):
+    for path in (unpacker, aosp / "external/avb/avbtool.py", qemu_img):
+        if not path.is_file():
+            raise FileNotFoundError(f"缺少镜像准备工具 {path}")
+    if not shutil.which("lz4"):
+        raise RuntimeError("缺少 lz4")
+    digest = hashlib.sha256()
+    with archive.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(4 * MIB), b""):
+            digest.update(chunk)
+    checksum = digest.hexdigest()
+    if expected_sha256 is not None and checksum != expected_sha256.lower():
+        raise ValueError(f"镜像 ZIP 的 SHA-256 不符，实际为 {checksum}")
+    print(f"镜像 SHA-256 {checksum}", file=sys.stderr, flush=True)
+    with ZipFile(archive) as guest:
+        extracted = sum(guest.getinfo(f"{name}.img").file_size for name in (*SLOTTED, "super", "userdata"))
+    free = shutil.disk_usage(destination.parent).free
+    if free < extracted:
+        raise OSError(f"镜像解压需要至少 {extracted} 字节，当前可用 {free} 字节")
+    print(f"正在解压并组装磁盘，目录可用空间 {free} 字节", file=sys.stderr, flush=True)
+
     sys.path.insert(0, str(aosp / "external/avb"))
     from avbtool import ImageHandler
 
@@ -100,7 +122,11 @@ def prepare(archive, aosp, destination, unpacker, qemu_img):
             config += bytes(-(out.tell() + len(config)) % 4)
             out.write(config + struct.pack("<II", len(config), sum(config) & 0xffffffff))
             out.write(b"#BOOTCONFIG\n")
+        (result / "image-source.json").write_text(json.dumps(
+            {"archive": archive.name, "sha256": checksum, "checked_against_expected": expected_sha256 is not None},
+            indent=2) + "\n")
         result.rename(destination)
+        print(f"设备镜像已准备于 {destination}", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
@@ -109,6 +135,7 @@ if __name__ == "__main__":
     parser.add_argument("archive", type=Path)
     parser.add_argument("destination", type=Path, help="新的实例目录，其父目录必须存在")
     parser.add_argument("--aosp", type=Path, default=base / "aosp")
+    parser.add_argument("--sha256", help="与指定的设备 ZIP SHA-256 校验值比对")
     parser.add_argument("--unpack-bootimg", type=Path)
     args = parser.parse_args()
     if args.destination.exists():
@@ -116,4 +143,4 @@ if __name__ == "__main__":
     tools = Path(os.environ.get("QEMU_BINARY_DIR", ROOT / ".local-cf/qemu-install/bin"))
     unpacker = args.unpack_bootimg or args.aosp / "system/tools/mkbootimg/unpack_bootimg.py"
     prepare(args.archive, args.aosp.resolve(), args.destination.resolve(), unpacker.resolve(),
-            (tools / "qemu-img").resolve())
+            (tools / "qemu-img").resolve(), args.sha256)

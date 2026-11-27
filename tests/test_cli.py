@@ -15,6 +15,73 @@ ROOT = Path(cfctl.__file__).parent
 
 
 class RoutingTests(unittest.TestCase):
+    def test_window_positions_follow_client_lifetime(self):
+        from contextlib import ExitStack
+        from desktop_windows import start_client
+        device = cfctl.Device("original", 5)
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as clients, \
+                patch("desktop_windows.window_helper"), patch.object(device, "run", return_value="0 0 1800 1000"):
+            def spawn(cmd, **kwargs):
+                descriptors = kwargs["pass_fds"]
+                lease = clients.enter_context(os.fdopen(os.dup(descriptors[0]), "w")) if descriptors else None
+                return cmd, lease
+            with patch("desktop_windows.subprocess.Popen", side_effect=spawn):
+                def open_client():
+                    return start_client(device, ["scrcpy"], {}, Path(tmp), None, True, (720, 1280))
+                first, second, third, fourth = (open_client() for _ in range(4))
+                self.assertEqual(len({row[0][-2] for row in (first, second, third)}), 3)
+                self.assertEqual(fourth[0], ["scrcpy"])
+                second[1].close()
+                self.assertEqual(open_client()[0], second[0])
+
+    def test_window_uses_selected_serial_and_package(self):
+        args = cfctl.parser().parse_args(["--device", "recovered", "window", "open", "com.android.settings"])
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cfctl.sys, "platform", "darwin"), \
+                patch.object(cfctl.Device, "ready"), patch.object(cfctl.Device, "run", return_value="scrcpy"), \
+                patch.object(cfctl, "devices", return_value={"recovered": (Path(tmp),16522)}), \
+                patch.object(cfctl.Device, "shell", return_value="package:/system/Settings.apk"), \
+                patch("desktop_windows.shutil.which", side_effect=lambda name: "/usr/bin/" + name), \
+                patch("desktop_windows.subprocess.Popen") as run:
+            run.return_value.pid=1234
+            run.return_value.poll.return_value=None
+            run.return_value.wait.return_value=0
+            self.assertTrue(cfctl.execute(args)["closed"])
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("--serial") + 1], "127.0.0.1:16522")
+            self.assertIn("--start-app=com.android.settings", command)
+            self.assertIn("--flex-display", command)
+            self.assertEqual(run.call_args.kwargs["env"]["ADB_SERVER_SOCKET"], "tcp:127.0.0.1:5037")
+            with patch("desktop_windows.vm_headless", return_value=True), \
+                    patch("desktop_windows.window_helper", return_value="helper"), \
+                    patch.object(cfctl.Device, "run", side_effect=lambda cmd, **kw: "0 0 1920 1080"
+                                 if cmd[-1] == "desktop" else "scrcpy"):
+                cfctl.execute(args)
+                self.assertIn("--video-codec=vp8", run.call_args.args[0])
+                self.assertIn("--force-adb-forward", run.call_args.args[0])
+                self.assertIn("--window-x=0", run.call_args.args[0])
+                args.video_codec = "h264"
+                cfctl.execute(args)
+                self.assertIn("--video-codec=h264", run.call_args.args[0])
+
+    def test_window_mode_does_not_restart_a_running_cocoa_guest(self):
+        args = cfctl.parser().parse_args(["--device", "original", "device", "start", "--app-windows"])
+        with patch.object(cfctl.sys, "platform", "darwin"), patch.object(cfctl, "vm_running", return_value=True), \
+                patch.object(cfctl, "vm_headless", return_value=False), patch.object(cfctl.Device, "run") as launch:
+            with self.assertRaisesRegex(ValueError, "Cocoa"):
+                cfctl.execute(args)
+            launch.assert_not_called()
+
+    def test_window_is_local_only_and_rejects_scrcpy_prefix(self):
+        from cf_api import command, RequestError
+        with self.assertRaises(RequestError):
+            command({"device": "original", "args": ["window", "open", "com.android.settings"]}, Path("."))
+        args = cfctl.parser().parse_args(["--device", "original", "window", "open", "+com.android.settings"])
+        with patch.object(cfctl.sys, "platform", "darwin"), patch.object(cfctl.Device, "ready"), \
+                patch.object(cfctl.Device, "shell") as shell:
+            with self.assertRaisesRegex(ValueError, "包名"):
+                cfctl.execute(args)
+            shell.assert_not_called()
+
     def test_set_text_refuses_password_and_ambiguous_focus(self):
         device = cfctl.Device("original", 5)
         args = cfctl.parser().parse_args(["ui", "set-text", "--focused", "北京"])

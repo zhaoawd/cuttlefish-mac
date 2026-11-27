@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>共享 Android 手机</title><link rel="stylesheet" href="/style.css">
+<main><header><h1>共享 Android 手机</h1><span id="identity"></span></header>
+<form id="login"><label>登录凭据 <input type="password" name="token" autocomplete="current-password" required></label><button>登录</button></form>
+<section id="device" hidden><button id="logout" hidden>退出登录</button><p id="state" role="status"></p><div><button id="acquire">取得控制权</button> <button id="release" hidden>释放控制权</button> <button id="revoke" hidden>收回控制权</button></div>
+<button id="enqueue" hidden>排队</button> <button id="dequeue" hidden>取消排队</button> <span id="queue"></span><button id="reconnect" hidden>重连媒体</button><p id="connection" role="status"></p>
+<video id="display_0" playsinline autoplay tabindex="0" aria-label="Android 屏幕" hidden></video>
+<button id="capture" hidden>保存截图</button> <button id="sound" hidden>播放声音</button><details id="admin" hidden><summary>设备管理</summary><p id="task"></p><button data-op="start">启动</button> <button data-op="stop">关机</button> <button data-op="doctor">采集诊断</button><p><label>安装包 <input id="apk" type="file" accept=".apk"></label> <button id="install">上传并安装</button></p><p><label>已上传的安装包 <select id="saved"></select></label> <button id="installSaved" disabled>安装选定包</button></p><pre id="diagnostic"></pre></details></section><p id="message" role="alert"></p></main><script src="/app.js"></script></html>
