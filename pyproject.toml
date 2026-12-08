@@ -31,4 +31,5 @@ py-modules = [
   "phone",
   "prepare_phone",
   "recovery",
+  "setup_env",
 ]

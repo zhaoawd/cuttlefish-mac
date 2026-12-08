@@ -4,6 +4,14 @@
 
 ## 启动 Android 手机
 
+首次运行或更换机器前，先执行一键环境校验与原生助手预编译（检查 Python、QEMU、ADB、支持 `--flex-display` 的 `scrcpy`、磁盘余量与可用实例，并预编译 `windowctl` 与菜单栏 `menubar`）：
+
+```sh
+python3 -B cfctl.py setup
+# 若需直接从 Android CI ZIP 组装并注册一个新的命名实例：
+python3 -B cfctl.py setup --image "$GUEST_ZIP" --name my-phone --sha256 "$GUEST_SHA256"
+```
+
 在本仓库根目录执行。`start` 复用本实例的写入层，`verify` 唤醒设备并打开设置，`stop` 通过来宾系统正常关机。
 
 ```sh

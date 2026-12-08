@@ -467,6 +467,9 @@ def execute(args, *, artifacts=None, max_timeout=None):
     if args.group == "api":
         from cf_api import serve
         return serve(args.port, args.ws_port)
+    if args.group == "setup":
+        from setup_env import run_setup
+        return run_setup(args)
     if args.group == "device" and args.action == "list":
         return [Device(name, args.timeout).status() for name in dict.fromkeys((*devices(), CVD_NAME))]
     if args.device is None:
@@ -630,6 +633,16 @@ def parser(add_help=True):
     groups.add_parser("logs", add_help=add_help).add_argument("--lines", type=int, default=100)
     groups.add_parser("shell", add_help=add_help).add_argument("command", nargs=argparse.REMAINDER)
     groups.add_parser("doctor", add_help=add_help)
+    setup_cmd = groups.add_parser("setup", add_help=add_help, help="检查本机环境、预编译原生助手并可选组装设备镜像")
+    setup_cmd.add_argument("--check-only", action="store_true", help="仅检查环境，不编译助手或组装镜像")
+    setup_cmd.add_argument("--strict", action="store_true", help="存在任意缺失项时返回非零退出码")
+    setup_cmd.add_argument("--image", type=Path, help="可选：Android CI 设备 ZIP 路径")
+    setup_cmd.add_argument("--name", help="配合 --image 使用：组装并注册为命名实例")
+    setup_cmd.add_argument("--port", type=int, help="配合 --name 使用：指定本机 ADB 端口")
+    setup_cmd.add_argument("--dest", type=Path, help="配合 --image 使用：组装到指定目录")
+    setup_cmd.add_argument("--sha256", help="配合 --image 使用：校验设备 ZIP 的 SHA-256")
+    setup_cmd.add_argument("--aosp", type=Path, help="配合 --image 使用：AOSP 源码目录（默认 .local-cf/aosp-volume/aosp）")
+    setup_cmd.add_argument("--unpack-bootimg", type=Path, help="配合 --image 使用：unpack_bootimg.py 路径")
     window = actions("window", "open list close launcher edit paste status menubar")
     window["launcher"].add_argument("--search", default="", help="筛选包名")
     window["launcher"].add_argument("--main-display", action="store_true", help="在 Android 主显示器启动")
