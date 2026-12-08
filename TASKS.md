@@ -4,25 +4,25 @@ Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能�
 
 ### 单客户端联调与节点运维
 
-- [x] 本机 Chrome 作为客户端，Lima 作为服务端。HTTPS 入口及本机回环入口均已实际登录、取得画面、点击变蓝、空格恢复黑色并释放控制权。ICE 实际选中的目标为 Mac 的局域网地址、TCP 8791。[HTTPS](.local-cf/lan-test/mac-after-reset.json) · [回环网页](.local-cf/lan-test/mac-user-entry.json)
-- [x] Linux 用户级 systemd 网关和状态采集定时器均为 active，节点报告写入运行目录，磁盘余量不足有单独的失败退出码。实验使用运行时单元。[节点及服务](.local-cf/lan-test/service-check.log)
-- [x] Mac 双窗口可见及最小化各采样 120 秒，各 25 组。另测横向尺寸与呈现、应用进程重启后显示器归属，以及关闭后释放两个显示器。[资源采样](.local-cf/lan-test/mac-resources/result.json) · [横向与重启](.local-cf/lan-test/mac-landscape/result.json)
-- [x] 同机 HTTPS 入口三轮各 100 次浏览器触摸至视频变色采样全部完成。P50 分别为 166.9、166.9、166.8 ms，P95 分别为 183.9、199.9、183.7 ms。此轮关闭 Mac 个人版测试 VM，Lima 服务端、Mac 转发和 Chrome 均在同一物理机。结果不含 Wi-Fi 空口传输。[原始样本](.local-cf/lan-test/latency.json)
+- [x] 本机 Chrome 作为客户端，Lima 作为服务端。HTTPS 入口及本机回环入口均已实际登录、取得画面、点击变蓝、空格恢复黑色并释放控制权。ICE 实际选中的目标为 Mac 的局域网地址、TCP 8791。HTTPS（`.local-cf/lan-test/mac-after-reset.json`） · 回环网页（`.local-cf/lan-test/mac-user-entry.json`）
+- [x] Linux 用户级 systemd 网关和状态采集定时器均为 active，节点报告写入运行目录，磁盘余量不足有单独的失败退出码。实验使用运行时单元。节点及服务（`.local-cf/lan-test/service-check.log`）
+- [x] Mac 双窗口可见及最小化各采样 120 秒，各 25 组。另测横向尺寸与呈现、应用进程重启后显示器归属，以及关闭后释放两个显示器。资源采样（`.local-cf/lan-test/mac-resources/result.json`） · 横向与重启（`.local-cf/lan-test/mac-landscape/result.json`）
+- [x] 同机 HTTPS 入口三轮各 100 次浏览器触摸至视频变色采样全部完成。P50 分别为 166.9、166.9、166.8 ms，P95 分别为 183.9、199.9、183.7 ms。此轮关闭 Mac 个人版测试 VM，Lima 服务端、Mac 转发和 Chrome 均在同一物理机。结果不含 Wi-Fi 空口传输。原始样本（`.local-cf/lan-test/latency.json`）
 - [ ] 跨物理设备 Wi-Fi 和有线性能需相应客户端。真实团队身份按当前计划延后。
 
 ### 共享 Web 与 Mac 个人版首轮实施
 
-- [x] 同一 Mac 的 Lima 节点采用共享内存透明大页后，crosvm 的 Android 已就绪。Chrome 连续两次收到 VP8/Opus，点击变蓝、空格变黑和 770/1336 Hz 双音均通过。[本机媒体报告](.local-cf/performance/web-thp-tone-end/result.json)
-- [x] 本地共享网关完成三账号验收，覆盖并发申请、管理员收回、旧连接失效、新控制者读回原画面、诊断任务幂等、APK 上传安装和租约过期。浏览器检出了经网关转发的 770/1336 Hz 双音。[控制与交接记录](.local-cf/performance/shared-release/result.json)
-- [x] Mac 的可启动应用列表、重复打开聚焦、按包关闭和双窗输入已通过实机回归。[桌面记录](.local-cf/performance/windows-desktop-pixel/result.json)
-- [x] `window open` 已在单台 Mac VM 打开两个应用。回归核对了点击目标、缩放后的纹理尺寸及关闭一个窗口后的输入。[双窗口记录](.local-cf/performance/windows-final/result.json)
+- [x] 同一 Mac 的 Lima 节点采用共享内存透明大页后，crosvm 的 Android 已就绪。Chrome 连续两次收到 VP8/Opus，点击变蓝、空格变黑和 770/1336 Hz 双音均通过。本机媒体报告（`.local-cf/performance/web-thp-tone-end/result.json`）
+- [x] 本地共享网关完成三账号验收，覆盖并发申请、管理员收回、旧连接失效、新控制者读回原画面、诊断任务幂等、APK 上传安装和租约过期。浏览器检出了经网关转发的 770/1336 Hz 双音。控制与交接记录（`.local-cf/performance/shared-release/result.json`）
+- [x] Mac 的可启动应用列表、重复打开聚焦、按包关闭和双窗输入已通过实机回归。桌面记录（`.local-cf/performance/windows-desktop-pixel/result.json`）
+- [x] `window open` 已在单台 Mac VM 打开两个应用。回归核对了点击目标、缩放后的纹理尺寸及关闭一个窗口后的输入。双窗口记录（`.local-cf/performance/windows-final/result.json`）
 - [x] Cocoa 已修正红蓝通道顺序。整屏和应用独立窗口各完成三轮输入采样，每轮 100 次；来宾滚动与两条显示路径的数值见 [TODO](TODO.md#性能评测)。
-- [x] Linux CLI 可选择 crosvm，并根据父进程、Android VM 的控制套接字、ADB 端口及来宾序列号核对实例。浏览器首次连接已读到 VP8 帧。[浏览器报告](.local-cf/performance/web-crosvm-media/result.json)
-- [x] 专用 Android 的关机备份已保存到 Mac。从 Mac 副本恢复到 Linux 新数据目录，经独立挂载命名空间启动，读回 APK 与数据标记，原写入层 SHA-256 一致。[恢复结果](.local-cf/performance/shared-lab/restore-verified-02.log)
-- [x] 使用新的 Mac 实例目录完成设备 ZIP 校验、首次安装、应用安装与写入、关机重启和持久数据复核。[首次安装日志](.local-cf/performance/first-install.log)
-- [x] 本机共享网关 3 × 100 次浏览器输入至解码视频变色测量完成。每轮 P95 为 117.4、117.5、117.4 ms。[原始样本](.local-cf/performance/shared-lab/latency.json)
-- [x] 管理员从浏览器启动 Android 并确认在线，耗时 29.41 秒。关机并确认状态耗时 3.27 秒。两项均提交了相同标识的重复请求。[启动](.local-cf/performance/shared-lab/admin-start.json) · [关机](.local-cf/performance/shared-lab/admin-stop.json)
-- [x] 共享网关通过 Go 竞态检测与静态检查，身份代理用例覆盖账号映射、缺失、未知和重复身份，以及本地凭据模式。Python 离线用例 57 项，44 项通过，13 项按环境跳过。[离线记录](.local-cf/performance/remaining-offline.log)
+- [x] Linux CLI 可选择 crosvm，并根据父进程、Android VM 的控制套接字、ADB 端口及来宾序列号核对实例。浏览器首次连接已读到 VP8 帧。浏览器报告（`.local-cf/performance/web-crosvm-media/result.json`）
+- [x] 专用 Android 的关机备份已保存到 Mac。从 Mac 副本恢复到 Linux 新数据目录，经独立挂载命名空间启动，读回 APK 与数据标记，原写入层 SHA-256 一致。恢复结果（`.local-cf/performance/shared-lab/restore-verified-02.log`）
+- [x] 使用新的 Mac 实例目录完成设备 ZIP 校验、首次安装、应用安装与写入、关机重启和持久数据复核。首次安装日志（`.local-cf/performance/first-install.log`）
+- [x] 本机共享网关 3 × 100 次浏览器输入至解码视频变色测量完成。每轮 P95 为 117.4、117.5、117.4 ms。原始样本（`.local-cf/performance/shared-lab/latency.json`）
+- [x] 管理员从浏览器启动 Android 并确认在线，耗时 29.41 秒。关机并确认状态耗时 3.27 秒。两项均提交了相同标识的重复请求。启动（`.local-cf/performance/shared-lab/admin-start.json`） · 关机（`.local-cf/performance/shared-lab/admin-stop.json`）
+- [x] 共享网关通过 Go 竞态检测与静态检查，身份代理用例覆盖账号映射、缺失、未知和重复身份，以及本地凭据模式。Python 离线用例 57 项，44 项通过，13 项按环境跳过。离线记录（`.local-cf/performance/remaining-offline.log`）
 - [ ] 目标内网可达性由获授权网段的第二台客户端验收；真实团队身份源待指定。
 
 
@@ -95,7 +95,7 @@ Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能�
 
 ## Darwin 端口归属、运行中快照、Cocoa 退出诊断与远端 CI
 
-- [x] 修复 Darwin 端口归属查询。实机回归使用的 Python 3.13 执行 `netstat` 时退出码为 0，标准输出和标准错误均为空。直启实例与 `launch_cvd` 改用 `nettop` 查询监听 PID，分别核对 QEMU PID 和登记的 `run_cvd` 进程树。独立监听实测覆盖 IPv4、IPv6 同端口多 PID 和端口关闭。记录见 [端口复现](./.local-cf/followup/port-ownership-repro.log)。
+- [x] 修复 Darwin 端口归属查询。实机回归使用的 Python 3.13 执行 `netstat` 时退出码为 0，标准输出和标准错误均为空。直启实例与 `launch_cvd` 改用 `nettop` 查询监听 PID，分别核对 QEMU PID 和登记的 `run_cvd` 进程树。独立监听实测覆盖 IPv4、IPv6 同端口多 PID 和端口关闭。记录见 端口复现（`./.local-cf/followup/port-ownership-repro.log`）。
 - [x] 在 Apple Silicon 上用两个 qcow2 可写磁盘启动独立 Android 直启实例。QEMU 9.2.3 保存 2.82 GiB 虚拟机状态。修改来宾 tmpfs 和 userdata 中的随机标记后恢复，启动标识与两个标记均等于保存时的值。正式 CLI 回归还验证同名冲突、快照列举、删除、ADB 重连和正常关机。
 - [x] 2026-11-24 在独立 Darwin/HVF 直启克隆上损坏内部快照的 VM 状态流头，再通过 CLI 加载。QEMU 报错，`doctor` 读回 `running: false`。`device stop --force` 经 QMP 退出 QEMU，确认进程退出、PID 文件消失和端口关闭。恢复此前的关机磁盘快照后，Android 正常启动，测试标记恢复。回归用例为 `tests/test_instances.py` 的 `test_failed_loadvm_can_force_stop_and_restore_offline`。
 - [x] `doctor` 读取 QMP `query-migrate`。本机 Linux ARM64 节点确认嵌套 KVM 已启用，报告 vhost-user 后端和输入设备的迁移阻碍，随后完成 Android 正常关机。记录位于 `.local-cf/followup/linux.log`。
@@ -128,35 +128,35 @@ Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能�
 
 ### macOS 完整实机回归
 
-2026-11-23 在 Apple Silicon 上用 `.local-cf/cli-venv/bin/python -B tests/macos_hardware.py` 执行 35 项用例，耗时 490.599 秒，退出码 0，35 项通过，零失败、零错误、零跳过。覆盖 `launch_cvd` 两轮启停、直启运行中快照、Cocoa 退出事件发送 PID、HTTP/WebSocket、Recovery、Fastboot，以及 120 秒双直启实例稳定性采样。记录见 [完整实机日志](./.local-cf/followup/port-ownership-macos-hardware.log)。
+2026-11-23 在 Apple Silicon 上用 `.local-cf/cli-venv/bin/python -B tests/macos_hardware.py` 执行 35 项用例，耗时 490.599 秒，退出码 0，35 项通过，零失败、零错误、零跳过。覆盖 `launch_cvd` 两轮启停、直启运行中快照、Cocoa 退出事件发送 PID、HTTP/WebSocket、Recovery、Fastboot，以及 120 秒双直启实例稳定性采样。记录见 完整实机日志（`./.local-cf/followup/port-ownership-macos-hardware.log`）。
 
-实机回归前只读复核了 16521、16522，两个长期实例均未运行，ADB 未连接，无 QMP 套接字，也未发现可见的 QEMU 窗口。回归使用两个临时直启副本，长期实例磁盘未改动。测试结束后临时副本已正常关机，16521、16522 和 6520 均无监听。记录见 [回归前复核](./.local-cf/followup/port-ownership-controls.log) 和 [回归后复核](./.local-cf/followup/port-ownership-after.log)。
+实机回归前只读复核了 16521、16522，两个长期实例均未运行，ADB 未连接，无 QMP 套接字，也未发现可见的 QEMU 窗口。回归使用两个临时直启副本，长期实例磁盘未改动。测试结束后临时副本已正常关机，16521、16522 和 6520 均无监听。记录见 回归前复核（`./.local-cf/followup/port-ownership-controls.log`） 和 回归后复核（`./.local-cf/followup/port-ownership-after.log`）。
 
 ## 启动恢复、桌面入口与共享交接
 
-- [x] 已用同一运行实例两次启动，复用原设备和端口。专用 Linux 节点冷启动后完成数据卷核对和 Android 就绪检查，网关及计时器从运行时单元恢复，Chrome 通过 HTTPS 读到画面并完成触摸与键盘操作。[冷启动](.local-cf/lan-test/cold-start.log) · [服务恢复](.local-cf/lan-test/cold-resume.log) · [浏览器报告](.local-cf/lan-test/cold-browser.json)
-- [x] 图形启动器支持按包名筛选，使用固定方向测试应用验收了独立窗口打开、次显示器拒绝和主显示器入口。[启动器实测](.local-cf/lan-test/launcher.json)
-- [x] 三个本地账号验证队列优先领取、普通用户操作、媒体撤销及租约过期。Go 用例验证重复排队、旧令牌与队首领取超时。[首轮交接](.local-cf/lan-test/queue-1795566031/result.json)
-- [x] 已复现并分别验证交接修正。早期多次建立媒体会话时曾观察到浏览器侧连接成功且网关仍在等待 CVD 返回 offer。另一次观察到输入就绪但播放器尚无首帧。两类现象分别保留证据，原因未查明。[信令记录](.local-cf/lan-test/signal-observation.log) · [浏览器连接记录](.local-cf/lan-test/queue-1795566437/result.json)
-- [x] 使用 `tests/mac_text_edit.py --pinyin` 验证 Mac 原生编辑框选词、提交、取消和 Android 输入框读回。实测保留了“你好”和“窗口中文🙂”。[记录](.local-cf/lan-test/mac-ime-07/result.json)
-- [x] 完成 Web 固定视频及旋转立方体各三轮采样；记录浏览器帧间隔、解码和抽样变化。外层脚本退出码和清理结果见性能报告。[视频](.local-cf/lan-test/web-scenes-cold/video.json) · [3D](.local-cf/lan-test/web-scenes-cold/3d.json)
+- [x] 已用同一运行实例两次启动，复用原设备和端口。专用 Linux 节点冷启动后完成数据卷核对和 Android 就绪检查，网关及计时器从运行时单元恢复，Chrome 通过 HTTPS 读到画面并完成触摸与键盘操作。冷启动（`.local-cf/lan-test/cold-start.log`） · 服务恢复（`.local-cf/lan-test/cold-resume.log`） · 浏览器报告（`.local-cf/lan-test/cold-browser.json`）
+- [x] 图形启动器支持按包名筛选，使用固定方向测试应用验收了独立窗口打开、次显示器拒绝和主显示器入口。启动器实测（`.local-cf/lan-test/launcher.json`）
+- [x] 三个本地账号验证队列优先领取、普通用户操作、媒体撤销及租约过期。Go 用例验证重复排队、旧令牌与队首领取超时。首轮交接（`.local-cf/lan-test/queue-1795566031/result.json`）
+- [x] 已复现并分别验证交接修正。早期多次建立媒体会话时曾观察到浏览器侧连接成功且网关仍在等待 CVD 返回 offer。另一次观察到输入就绪但播放器尚无首帧。两类现象分别保留证据，原因未查明。信令记录（`.local-cf/lan-test/signal-observation.log`） · 浏览器连接记录（`.local-cf/lan-test/queue-1795566437/result.json`）
+- [x] 使用 `tests/mac_text_edit.py --pinyin` 验证 Mac 原生编辑框选词、提交、取消和 Android 输入框读回。实测保留了“你好”和“窗口中文🙂”。记录（`.local-cf/lan-test/mac-ime-07/result.json`）
+- [x] 完成 Web 固定视频及旋转立方体各三轮采样；记录浏览器帧间隔、解码和抽样变化。外层脚本退出码和清理结果见性能报告。视频（`.local-cf/lan-test/web-scenes-cold/video.json`） · 3D（`.local-cf/lan-test/web-scenes-cold/3d.json`）
 - [x] 关机备份和恢复增加可选 JSON 耗时及归档大小记录。小型真实归档的恢复和摘要失败回归已通过。用户已决定本轮暂缓异机灾备和整机睡眠。[回归](tests/test_cold_backup_report.py)
-- [x] Mac 通过宿主拼音选词、Unicode/emoji 提交和取消，Android 独立显示器读回结果一致。[实机报告](.local-cf/lan-test/mac-ime-07/result.json)
-- [x] 新增可选的网关设备端连接保留和 CVD 原生显示刷新。在 20 秒配置下通过了 12 次连续连接、保留期满后重建和有按键未松开时重建。三账号交接回归验证旧媒体停止、旧令牌拒绝和下一位用户继续操作。[14 次连接](.local-cf/lan-test/reconnect-display-refresh.json) · [交接](.local-cf/lan-test/queue-1795569367/result.json)
-- [x] 冷启动实验中，回环转发既可由 SSH master 也可由该 VM 的 Lima hostagent 持有。启动器校验两者的 PID 并处理创建监听时的竞争。一次全流程已从专用 VM 关机运行到 Chrome 触摸及键盘通过。[冷启动](.local-cf/lan-test/final-cold-02.log) · [媒体验证](.local-cf/lan-test/final-cold-browser.json)
+- [x] Mac 通过宿主拼音选词、Unicode/emoji 提交和取消，Android 独立显示器读回结果一致。实机报告（`.local-cf/lan-test/mac-ime-07/result.json`）
+- [x] 新增可选的网关设备端连接保留和 CVD 原生显示刷新。在 20 秒配置下通过了 12 次连续连接、保留期满后重建和有按键未松开时重建。三账号交接回归验证旧媒体停止、旧令牌拒绝和下一位用户继续操作。14 次连接（`.local-cf/lan-test/reconnect-display-refresh.json`） · 交接（`.local-cf/lan-test/queue-1795569367/result.json`）
+- [x] 冷启动实验中，回环转发既可由 SSH master 也可由该 VM 的 Lima hostagent 持有。启动器校验两者的 PID 并处理创建监听时的竞争。一次全流程已从专用 VM 关机运行到 Chrome 触摸及键盘通过。冷启动（`.local-cf/lan-test/final-cold-02.log`） · 媒体验证（`.local-cf/lan-test/final-cold-browser.json`）
 - [x] 完成三轮完整多窗采样、12 次独立冷连接及 Web 两入口共 600 次变色对照。三窗同时滚动未达到每窗 30 fps。[运行条件与首版报告](PERFORMANCE.md)
-- [x] 最终测试入口在每次间隔超过保留期时连续 12 次新建设备连接。短租约有未释放输入时的再次申请曾在 CVD offer 阶段超时，增加受限的等待后通过 14 项边界测试。[独立连接](.local-cf/lan-test/idle-series-verified.json) · [短租约测试](.local-cf/lan-test/dirty-cooldown-01.json)
+- [x] 最终测试入口在每次间隔超过保留期时连续 12 次新建设备连接。短租约有未释放输入时的再次申请曾在 CVD offer 阶段超时，增加受限的等待后通过 14 项边界测试。独立连接（`.local-cf/lan-test/idle-series-verified.json`） · 短租约测试（`.local-cf/lan-test/dirty-cooldown-01.json`）
 
 - [x] 提供任务和诊断保留期预览与离线执行。隔离测试核对网关锁、到期范围、重复执行以及只剩请求标识时拒绝重放。真实节点保留期尚未设置。
 
 - [x] 完成真实冷备份导出、Mac 本地传输、新目录恢复、随机数据校验及原服务恢复。首次因空间不足启动失败，扩容后冷启动外层节点完成全流程，异常停机时间单列。[性能与恢复报告](PERFORMANCE.md)
-- [x] 冷启动首轮发现 Android 通知面板拦截实际触摸。测试页准备增加输入窗口校验，复测三轮均完成浏览器触摸、键盘和释放，网关就绪时间为 41、50、46 秒。[复测](.local-cf/lan-test/cold-verified)
+- [x] 冷启动首轮发现 Android 通知面板拦截实际触摸。测试页准备增加输入窗口校验，复测三轮均完成浏览器触摸、键盘和释放，网关就绪时间为 41、50、46 秒。复测（`.local-cf/lan-test/cold-verified`）
 - [x] 两种 Mac 窗口分辨率实测编码资源、逐应用缓冲计数和关闭后的释放。短测中降低分辨率时 QEMU CPU 下降，三窗未达到每窗 30 fps。测试结束后个人版实例已正常关机。[报告](PERFORMANCE.md#mac-编码器释放与缓冲队列)
 
 ## 单客户端入口维护及性能复测
 
-- [x] 恢复 Mac 的单客户端 HTTPS 入口，验证 launchd 在转发进程退出后重新绑定 HTTPS 和媒体端口。白名单仍只允许当前 Mac。[浏览器复验](.local-cf/lan-test/relay-respawn-browser.json)
-- [x] 独立高阈值磁盘检查生成低空间报告并触发本地 journal 告警。实际网关及磁盘阈值未中断或修改。[回归日志](.local-cf/lan-test/disk-alert-verified-02.log)
+- [x] 恢复 Mac 的单客户端 HTTPS 入口，验证 launchd 在转发进程退出后重新绑定 HTTPS 和媒体端口。白名单仍只允许当前 Mac。浏览器复验（`.local-cf/lan-test/relay-respawn-browser.json`）
+- [x] 独立高阈值磁盘检查生成低空间报告并触发本地 journal 告警。实际网关及磁盘阈值未中断或修改。回归日志（`.local-cf/lan-test/disk-alert-verified-02.log`）
 - [x] 比较浏览器默认和 60 ms 缓冲目标，记录应用与编码输出调用耗时。性能门槛检查已拒绝将短时或低分辨率三窗报告作为正式达标样本。[性能报告](PERFORMANCE.md#2026-11-25-晚间复测)
 
 - [x] 完成 4/8 vCPU 同机短时对照及默认 4 vCPU 的 120 秒三窗复测。稳态输出中位数 11/12/12 fps。保持默认 vCPU 配置。
@@ -171,10 +171,10 @@ Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能�
 - [x] 保留 Cocoa 主窗口并声明用户活动的 H.264、VP8 对照均记录到低于 30 fps 的区间。实验补丁保存在本地测试目录。
 - [x] 无 QEMU 主窗口的 VP8 测试还复现了 Mac 客户端跳过已收到的帧。增加窗口初始位置选择，保留原始 Android 像素数。分开放置后的首轮三个窗口实际逐秒最低值为 36、37、36 fps。
 - [x] 三轮重建窗口以及一次常规入口冷启动均通过逐秒像素验收，合计 1440 个单窗一秒样本。通过默认自动放置、输入、调整大小和资源释放实测。[正式结果](PERFORMANCE.md#独立窗口模式的正式结果)
-- [x] 日常运行条件下再次冷启动，关闭屏幕采集器和调度跟踪，三个窗口各 120 条逐秒输出的最低值均为 37 fps。专用实例已正常关机。[客户端门槛](.local-cf/lan-test/mac-app-windows-no-capture/gate.json) · [关机确认](.local-cf/lan-test/mac-app-windows-no-capture/stopped.json)
+- [x] 日常运行条件下再次冷启动，关闭屏幕采集器和调度跟踪，三个窗口各 120 条逐秒输出的最低值均为 37 fps。专用实例已正常关机。客户端门槛（`.local-cf/lan-test/mac-app-windows-no-capture/gate.json`） · 关机确认（`.local-cf/lan-test/mac-app-windows-no-capture/stopped.json`）
 
 ## 2026-11-26 窗口兼容性、共享账号退出与告警
 
-- [x] 在专用 Mac 实例验证系统设置与 v2rayNG 使用两个独立显示器并调整横向布局。为独立窗口模式增加按需打开、按实例复用的主显示器镜像，验证真实应用切换及测试应用拒绝后的回退，正常关闭专用实例。[真实应用记录](.local-cf/lan-test/real-windows-05/result.json) · [回退记录](.local-cf/lan-test/launcher-headless-fallback.json)
-- [x] 本地账号可从设备页退出。三账号回环用例验证退出排队、释放租约、清空管理界面和另一会话接手。Lima 单客户端 HTTPS 入口已更新并通过同机退出、视频和输入复测。[角色与退出](.local-cf/lan-test/logout-roles-01.json) · [HTTPS 退出](.local-cf/lan-test/logout-lan-01.json) · [触摸和键盘](.local-cf/lan-test/post-logout-input.json)
-- [x] 为 systemd 节点失败告警提供可选 webhook。在专用 Lima 节点用回环接收器返回一次 503，核对重试成功及事件标识。实际外部告警接收端待指定。[演练日志](.local-cf/lan-test/webhook-drill-01.log)
+- [x] 在专用 Mac 实例验证系统设置与 v2rayNG 使用两个独立显示器并调整横向布局。为独立窗口模式增加按需打开、按实例复用的主显示器镜像，验证真实应用切换及测试应用拒绝后的回退，正常关闭专用实例。真实应用记录（`.local-cf/lan-test/real-windows-05/result.json`） · 回退记录（`.local-cf/lan-test/launcher-headless-fallback.json`）
+- [x] 本地账号可从设备页退出。三账号回环用例验证退出排队、释放租约、清空管理界面和另一会话接手。Lima 单客户端 HTTPS 入口已更新并通过同机退出、视频和输入复测。角色与退出（`.local-cf/lan-test/logout-roles-01.json`） · HTTPS 退出（`.local-cf/lan-test/logout-lan-01.json`） · 触摸和键盘（`.local-cf/lan-test/post-logout-input.json`）
+- [x] 为 systemd 节点失败告警提供可选 webhook。在专用 Lima 节点用回环接收器返回一次 503，核对重试成功及事件标识。实际外部告警接收端待指定。演练日志（`.local-cf/lan-test/webhook-drill-01.log`）

@@ -1,6 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -30,7 +31,16 @@ class RetentionTests(unittest.TestCase):
                 with self.assertRaises(BlockingIOError):
                     plan(True)
             self.assertEqual(plan(True)["jobs"], 1)
-            self.assertEqual(json.loads((directory / ("0" * 32 + ".json")).read_text()),
+            tombstone = directory / ("0" * 32 + ".json")
+            self.assertEqual(json.loads(tombstone.read_text()),
                              {"id": "0" * 32, "state": "expired"})
             self.assertEqual(plan(True)["request_ids"], [])
             self.assertTrue((directory / ("2" * 32 + ".diagnostic")).is_file())
+            old_ts = (now - timedelta(days=95)).timestamp()
+            os.utime(tombstone, (old_ts, old_ts))
+            preview = maintain(run, 15, 3, False, now, prune_tombstone_days=90)
+            self.assertEqual(preview["pruned_tombstones"], ["0" * 32])
+            self.assertTrue(tombstone.exists())
+            applied = maintain(run, 15, 3, True, now, prune_tombstone_days=90)
+            self.assertEqual(applied["pruned_tombstones"], ["0" * 32])
+            self.assertFalse(tombstone.exists())

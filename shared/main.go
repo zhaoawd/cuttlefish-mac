@@ -51,6 +51,7 @@ type server struct {
 	proxyAuth      bool
 	node           *node
 	mu             sync.Mutex
+	filesMu        sync.Mutex
 	claimUntil     time.Time
 	queue          []*client
 	current        *lease
@@ -88,9 +89,22 @@ func (s *server) releaseLocked(reason string) {
 	s.claimUntil = time.Now().Add(s.ttl)
 	log.Printf("lease ended user=%q reason=%s", l.owner.name, reason)
 }
+func (s *server) deviceAvailableLocked() bool {
+	if s.node == nil {
+		return true
+	}
+	s.node.Lock()
+	available := s.node.health == "在线" && !s.node.active
+	s.node.Unlock()
+	return available
+}
 func (s *server) expireLocked() {
-	if s.current == nil && len(s.queue) > 0 && !time.Now().Before(s.claimUntil) {
-		s.removeWaiter(s.queue[0])
+	if s.current == nil && len(s.queue) > 0 {
+		if !s.deviceAvailableLocked() {
+			s.claimUntil = time.Now().Add(s.ttl)
+		} else if !time.Now().Before(s.claimUntil) {
+			s.removeWaiter(s.queue[0])
+		}
 	}
 	if s.current != nil && !time.Now().Before(s.current.until) {
 		s.releaseLocked("expired")
@@ -152,18 +166,32 @@ func (s *server) handle(c *client, r request) (any, error) {
 	switch r.Action {
 	case "status":
 		return s.stateLocked(c), nil
-	case "upload", "chunk", "finish", "files":
-		return s.fileCommand(c, r)
+	case "upload", "chunk", "finish", "files", "deleteFile":
+		name, role := c.name, c.role
+		s.mu.Unlock()
+		res, err := s.fileCommand(c, name, role, r)
+		s.mu.Lock()
+		return res, err
 	case "job":
 		if c.role != "admin" {
 			return nil, errors.New("需要管理员身份")
 		}
-		return s.node.submit(c.name, r.RequestID, r.Operation, s.current != nil)
+		j, apk, install, existing, err := s.node.beginSubmit(c.name, r.RequestID, r.Operation, s.current != nil)
+		if err != nil || existing {
+			return j, err
+		}
+		s.mu.Unlock()
+		err = s.node.commitSubmit(j, apk, install)
+		s.mu.Lock()
+		return j, err
 	case "diagnostic":
 		if c.role != "admin" || !requestID.MatchString(r.RequestID) {
 			return nil, errors.New("需要管理员身份及有效任务标识")
 		}
-		b, err := os.ReadFile(filepath.Join(s.node.dir, r.RequestID+".diagnostic"))
+		diagPath := filepath.Join(s.node.dir, r.RequestID+".diagnostic")
+		s.mu.Unlock()
+		b, err := os.ReadFile(diagPath)
+		s.mu.Lock()
 		if err != nil {
 			return nil, errors.New("诊断尚不可用")
 		}
@@ -340,6 +368,7 @@ func (s *server) handle(c *client, r request) (any, error) {
 		}
 		if r.Action == "touch" {
 			l.media.touching = r.Down
+			l.media.lastX, l.media.lastY = r.X, r.Y
 		} else if r.Down {
 			l.media.keys[r.Key] = true
 		} else {
@@ -388,10 +417,10 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 	defer ws.Close()
 	ws.SetReadLimit(1 << 17)
 	defer func() {
+		c.abortUpload()
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.removeWaiter(c)
-		c.abortUpload()
 		if s.current != nil && s.current.owner == c {
 			s.releaseLocked("socket closed")
 		}

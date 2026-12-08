@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import sys
 import tempfile
 import time
 import uuid
@@ -68,10 +69,17 @@ def offline(directory):
         raise RuntimeError("需要先正常关闭源实例；运行中的源实例可使用 device clone --clean")
 
 
+def cow_copy(device, src, dst):
+    if sys.platform == "darwin":
+        # macOS cp -c 在同一 APFS 卷优先使用 clonefile，跨卷时复制文件。
+        device.run(["/bin/cp", "-c", src, dst])
+    else:
+        device.run(["cp", "--reflink=auto", "--sparse=always", src, dst])
+
+
 def copy_disks(source, dest, device, clean=False):
-    # macOS cp -c 在同一 APFS 卷优先使用 clonefile，跨卷时复制文件。
     for name in BASE:
-        device.run(["/bin/cp", "-c", source / name, dest / name])
+        cow_copy(device, source / name, dest / name)
     img = QEMU / "qemu-img"
     overlay = dest / OVERLAY
     if clean:
@@ -86,7 +94,7 @@ def copy_disks(source, dest, device, clean=False):
         if not backing or not (source / backing).samefile(source / "system.qcow2"):
             raise ValueError("写入层的基础镜像与实例目录不一致")
         for name in (OVERLAY, persistent_disk(source)[0].name):
-            device.run(["/bin/cp", "-c", source / name, dest / name])
+            cow_copy(device, source / name, dest / name)
         if backing != "system.qcow2":
             device.run([img, "rebase", "-u", "-f", "qcow2", "-F", "qcow2", "-b", "system.qcow2", overlay])
     device.run([img, "check", "-f", "qcow2", overlay])
@@ -120,7 +128,7 @@ def clone(device, name, port, clean):
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as tmp:
         stage = Path(tmp) / "data"
         stage.mkdir(mode=0o700)
-        with lock(directory / "control.lock", shared=True):
+        with lock(directory / "control.lock", shared=True, deadline=device.deadline):
             if not clean:
                 offline(directory)
             copy_disks(disk_directory(directory), stage, device, clean)
@@ -138,7 +146,8 @@ def delete_clone(device):
     if device.name in BUILTINS or device.directory.parent != home():
         raise ValueError("只能删除由 device clone 创建的实例")
     with tempfile.TemporaryDirectory(prefix=".delete-", dir=home()) as temp:
-        with lock(home() / "registry.lock", deadline=device.deadline), lock(device.directory / "control.lock"):
+        with lock(home() / "registry.lock", deadline=device.deadline), \
+                lock(device.directory / "control.lock", deadline=device.deadline):
             offline(device.directory)
             device.directory.rename(Path(temp) / "data")
     return {"deleted": device.name}
@@ -151,7 +160,7 @@ def snapshot(device, action, name=None):
         return sorted(p.name for p in snapshots.glob("*") if not p.name.startswith(".") and p.is_dir())
     name = valid_name(name)
     target = snapshots / name
-    with lock(directory / "control.lock"):
+    with lock(directory / "control.lock", deadline=device.deadline):
         if action == "delete":
             if not target.is_dir():
                 raise ValueError(f"找不到快照：{name}")

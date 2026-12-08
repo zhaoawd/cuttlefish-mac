@@ -18,8 +18,8 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from cfctl import ROOT, Device, force_stop, live_snapshot
-from instance_store import clone, lock, snapshot, valid_name
+from cfctl import ROOT, Device, force_stop, live_snapshot, serial_echo
+from instance_store import clone, cow_copy, delete_clone, lock, snapshot, valid_name
 from phone import persistent_disk
 
 
@@ -95,6 +95,48 @@ class StoreTests(unittest.TestCase):
             path = Path(tmp) / "control.lock"
             with lock(path), self.assertRaises(RuntimeError), lock(path):
                 self.fail("锁应当互斥")
+
+    def test_cow_copy_uses_platform_specific_flags(self):
+        device = Device("original", 5)
+        with patch.object(device, "run") as run:
+            with patch("instance_store.sys.platform", "darwin"):
+                cow_copy(device, Path("/src"), Path("/dst"))
+            run.assert_called_with(["/bin/cp", "-c", Path("/src"), Path("/dst")])
+            with patch("instance_store.sys.platform", "linux"):
+                cow_copy(device, Path("/src"), Path("/dst"))
+            run.assert_called_with(["cp", "--reflink=auto", "--sparse=always", Path("/src"), Path("/dst")])
+
+    def test_clone_snapshot_and_delete_propagate_deadline_to_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = (Path(tmp) / "instances").resolve()
+            source = store / "worker"
+            source.mkdir(parents=True)
+            device = Device("original", 30)
+            device.name = "worker"
+            device.directory = source
+            seen = []
+
+            def record_lock(path, *, shared=False, deadline=None):
+                seen.append((path.name, deadline))
+                return lock(path, shared=shared, deadline=deadline)
+
+            with patch.dict(os.environ, CF_INSTANCE_HOME=str(store)), \
+                    patch("instance_store.lock", side_effect=record_lock), \
+                    patch("instance_store.copy_disks"):
+                clone(device, "copy-one", None, True)
+                snapshot(device, "save", "snap-one")
+                delete_clone(device)
+            self.assertTrue(seen)
+            self.assertTrue(all(dl == device.deadline for _, dl in seen), seen)
+
+    def test_serial_echo_acquires_dedicated_serial_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            os.mkfifo(directory / "console.in")
+            (directory / "boot.log").write_bytes(b"")
+            with lock(directory / "serial.lock"):
+                with self.assertRaisesRegex(RuntimeError, "另一项实例操作仍在执行"):
+                    serial_echo(directory, time.monotonic() + 0.05)
 
 
 @unittest.skipUnless(os.environ.get("CF_TEST_BATCH") == "1", "需要本机 HVF、SDK、ADB 和直启基础镜像")

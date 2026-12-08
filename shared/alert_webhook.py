@@ -8,6 +8,15 @@ import time
 from urllib.parse import urlsplit
 
 
+def is_loopback_host(host):
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def deliver(endpoint, event, retry_delay=1):
     url = urlsplit(endpoint)
     host = url.hostname
@@ -15,7 +24,7 @@ def deliver(endpoint, event, retry_delay=1):
         raise ValueError("告警 URL 格式无效")
     if url.scheme == "https":
         connect = http.client.HTTPSConnection
-    elif url.scheme == "http" and ipaddress.ip_address(host).is_loopback:
+    elif url.scheme == "http" and is_loopback_host(host):
         connect = http.client.HTTPConnection
     else:
         raise ValueError("告警接收端需要 HTTPS，回环测试地址可使用 HTTP")

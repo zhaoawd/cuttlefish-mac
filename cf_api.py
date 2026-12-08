@@ -1,7 +1,8 @@
 """本机 HTTP API，命令由 cfctl 执行。"""
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, redirect_stderr, redirect_stdout, suppress
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import io
 import json
 import math
 import os
@@ -37,7 +38,7 @@ def command(data, root):
     argv = data.get("args")
     timeout = data.get("timeout")
     if (not isinstance(argv, list) or not argv or not all(isinstance(a, str) for a in argv)
-            or argv[0] not in GROUPS or any(a in ("--help", "-h") for a in argv[:2])):
+            or argv[0] not in GROUPS):
         raise RequestError(400, "args 需要以命令组开头的字符串数组")
     if "timeout" in data and (type(timeout) not in (int, float) or
                               not 0 < timeout <= 900 or not math.isfinite(timeout)):
@@ -48,7 +49,8 @@ def command(data, root):
             raise RequestError(400, "device 须为实例名")
         prefix.extend(["--device", data["device"]])
     try:
-        args = parser().parse_args(prefix + argv)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            args = parser(add_help=False).parse_args(prefix + argv)
     except SystemExit:
         raise RequestError(400, "无效的命令参数")
     if args.group == "app" and args.action == "install":
@@ -60,7 +62,7 @@ def command(data, root):
         if args.output.suffix.lower() != ".png":
             raise RequestError(400, "截图文件须使用 .png 扩展名")
     try:
-        result = execute(args, artifacts=root / "diagnostics")
+        result = execute(args, artifacts=root / "diagnostics", max_timeout=900)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, ET.ParseError) as exc:
         error = failure(exc)
         if "artifacts" in error:

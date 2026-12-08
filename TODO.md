@@ -35,23 +35,23 @@ Mac 启动器 ── cfctl ── 在目标虚拟显示器启动 Android 应用
 
 ## 本机交付进度
 
-最终验收时，原共享设备和节点检查计时器均在线，现有普通账号通过浏览器触摸、键盘和释放测试；个人版性能实例已关机。三轮 Lima 冷启动均可操作，关机归档已在新目录启动并读回随机标记。Web 固定视频晚间三轮 P95 均为 33.3 ms，满足本机门槛；此前 30 fps 串流下的 50 ms 仍待解释。Mac 独立窗口模式三轮同时滚动已达到每窗每秒至少 30 个不同画面，Cocoa 主窗口同时开启的对照仍有掉帧。真实第二台客户端、团队身份源、实际告警接收端及部署保留期仍取决于目标环境；整机睡眠与异机灾备依用户决定暂缓。[最终网页检查](.local-cf/lan-test/final-user-entry.json) · [运行服务](.local-cf/lan-test/final-services.log) · [完整性能与恢复结果](PERFORMANCE.md)
+最终验收时，原共享设备和节点检查计时器均在线，现有普通账号通过浏览器触摸、键盘和释放测试；个人版性能实例已关机。三轮 Lima 冷启动均可操作，关机归档已在新目录启动并读回随机标记。Web 固定视频晚间三轮 P95 均为 33.3 ms，满足本机门槛；此前 30 fps 串流下的 50 ms 仍待解释。Mac 独立窗口模式三轮同时滚动已达到每窗每秒至少 30 个不同画面，Cocoa 主窗口同时开启的对照仍有掉帧。真实第二台客户端、团队身份源、实际告警接收端及部署保留期仍取决于目标环境；整机睡眠与异机灾备依用户决定暂缓。最终网页检查（`.local-cf/lan-test/final-user-entry.json`） · 运行服务（`.local-cf/lan-test/final-services.log`） · [完整性能与恢复结果](PERFORMANCE.md)
 
 | 交付项 | 实际结果 | 证据 |
 | --- | --- | --- |
-| 本机 CVD WebRTC | 同一 Apple Silicon Mac 的 Chrome 连续两次建立连接。首帧 1.61、1.37 秒；两次点击变蓝、空格变黑，收到 VP8 视频和含 770/1336 Hz 目标音的 Opus 音轨。专用 Lima 节点使用共享内存透明大页策略 `force`。 | [原始样本](.local-cf/performance/web-thp-tone-end/result.json) |
-| 共享控制 | 网关转发编码后的 RTP 包，校验用户输入，持有两端的 WebRTC 连接。三账号测试验证并发申请、撤销后旧输入被拒绝、保留的旧媒体断开、接手后原画面可继续操作，以及过期释放。已从经网关转发的浏览器音轨检出测试双音。 | [浏览器报告](.local-cf/performance/shared-release/result.json) · [运行说明](shared/README.md) |
-| 设备任务与数据 | 网关保存请求标识、操作人、任务状态和结果，核对实际设备状态。已验证管理员启停、重复请求、诊断读取、上传摘要和 APK 安装。启动和关机各测一次，浏览器观测为 29.41 秒和 3.27 秒。已将关机备份保存到 Mac，再从该备份在 Linux 新目录恢复启动，读回应用和数据标记，原写入层校验一致。 | [备份与恢复用例](tests/shared_restore.sh) · [恢复记录](.local-cf/performance/shared-lab/restore-verified-02.log) |
-| Mac 首次准备 | 新目录校验构建 14781626 的设备 ZIP，检查工具和解压空间，完成磁盘组装。第一次启动安装 APK 并写数据标记，关机后再次启动读回二者。 | [实机日志](.local-cf/performance/first-install.log) |
-| Mac 窗口管理 | 新增可启动应用列表、按包聚焦和关闭、新窗口尺寸与密度。双窗口测试覆盖不同应用的首个按键、滚动、点击、尺寸变化和一窗关闭后另一窗继续工作。两窗关闭后，Android 释放了两个虚拟显示器。 | [桌面回归](.local-cf/performance/windows-desktop-pixel/result.json) |
+| 本机 CVD WebRTC | 同一 Apple Silicon Mac 的 Chrome 连续两次建立连接。首帧 1.61、1.37 秒；两次点击变蓝、空格变黑，收到 VP8 视频和含 770/1336 Hz 目标音的 Opus 音轨。专用 Lima 节点使用共享内存透明大页策略 `force`。 | 原始样本（`.local-cf/performance/web-thp-tone-end/result.json`） |
+| 共享控制 | 网关转发编码后的 RTP 包，校验用户输入，持有两端的 WebRTC 连接。三账号测试验证并发申请、撤销后旧输入被拒绝、保留的旧媒体断开、接手后原画面可继续操作，以及过期释放。已从经网关转发的浏览器音轨检出测试双音。 | 浏览器报告（`.local-cf/performance/shared-release/result.json`） · [运行说明](shared/README.md) |
+| 设备任务与数据 | 网关保存请求标识、操作人、任务状态和结果，核对实际设备状态。已验证管理员启停、重复请求、诊断读取、上传摘要和 APK 安装。启动和关机各测一次，浏览器观测为 29.41 秒和 3.27 秒。已将关机备份保存到 Mac，再从该备份在 Linux 新目录恢复启动，读回应用和数据标记，原写入层校验一致。 | [备份与恢复用例](tests/shared_restore.sh) · 恢复记录（`.local-cf/performance/shared-lab/restore-verified-02.log`） |
+| Mac 首次准备 | 新目录校验构建 14781626 的设备 ZIP，检查工具和解压空间，完成磁盘组装。第一次启动安装 APK 并写数据标记，关机后再次启动读回二者。 | 实机日志（`.local-cf/performance/first-install.log`） |
+| Mac 窗口管理 | 新增可启动应用列表、按包聚焦和关闭、新窗口尺寸与密度。双窗口测试覆盖不同应用的首个按键、滚动、点击、尺寸变化和一窗关闭后另一窗继续工作。两窗关闭后，Android 释放了两个虚拟显示器。 | 桌面回归（`.local-cf/performance/windows-desktop-pixel/result.json`） |
 
-共享网关在同一 Mac 的 Chrome 与 Lima 嵌套节点间完成 3 轮变色回归，每轮 100 次。浏览器提交触摸到解码视频变色的 P50 为 116.2、116.5、116.6 ms，P95 为 117.4、117.5、117.4 ms。该测量包括网关、Android 和视频返回路径，未覆盖物理输入、屏幕发光或目标内网。Mac 两种窗口的采样从 ADB 开始，计时范围不同。[原始样本](.local-cf/performance/shared-lab/latency.json) · [采样程序](tests/shared_benchmark.cjs)
+共享网关在同一 Mac 的 Chrome 与 Lima 嵌套节点间完成 3 轮变色回归，每轮 100 次。浏览器提交触摸到解码视频变色的 P50 为 116.2、116.5、116.6 ms，P95 为 117.4、117.5、117.4 ms。该测量包括网关、Android 和视频返回路径，未覆盖物理输入、屏幕发光或目标内网。Mac 两种窗口的采样从 ADB 开始，计时范围不同。原始样本（`.local-cf/performance/shared-lab/latency.json`） · [采样程序](tests/shared_benchmark.cjs)
 
-同机客户端联调已通过。Chrome 使用 Mac 的局域网 IPv4 建立 HTTPS/WSS 连接，登录既有普通测试账号，在同一地址选中 TCP 8791 媒体候选，完成点击变蓝、空格恢复黑色和释放。两个入口只接收配置的单一源地址。另从回环源地址连接这两个局域网端口，连接均在转发前关闭。Mac 用户也可使用回环网页入口。物理网络传输和接入点策略仍待跨设备验证。[浏览器与 ICE 记录](.local-cf/lan-test/mac-after-reset.json) · [Mac 用户入口记录](.local-cf/lan-test/mac-user-entry.json)
+同机客户端联调已通过。Chrome 使用 Mac 的局域网 IPv4 建立 HTTPS/WSS 连接，登录既有普通测试账号，在同一地址选中 TCP 8791 媒体候选，完成点击变蓝、空格恢复黑色和释放。两个入口只接收配置的单一源地址。另从回环源地址连接这两个局域网端口，连接均在转发前关闭。Mac 用户也可使用回环网页入口。物理网络传输和接入点策略仍待跨设备验证。浏览器与 ICE 记录（`.local-cf/lan-test/mac-after-reset.json`） · Mac 用户入口记录（`.local-cf/lan-test/mac-user-entry.json`）
 
-Mac 两个静态应用窗口在可见和最小化状态各采样 120 秒，每个窗口每种状态采样 25 次。可见时两个 scrcpy 进程 RSS 分别为 84.1–98.0、92.8–106.5 MiB，最小化时为 69.3–89.7、63.6–93.6 MiB。两种状态下两个进程的 `ps %cpu` 样本中位数均为 0.0%。这些数值只覆盖 scrcpy 客户端进程和本次采样时段。关闭后 Android 已释放两个虚拟显示器。复跑时给 `tests/mac_windows.py` 增加 `--sample-seconds 120`。[原始采样](.local-cf/lan-test/mac-resources/result.json)
+Mac 两个静态应用窗口在可见和最小化状态各采样 120 秒，每个窗口每种状态采样 25 次。可见时两个 scrcpy 进程 RSS 分别为 84.1–98.0、92.8–106.5 MiB，最小化时为 69.3–89.7、63.6–93.6 MiB。两种状态下两个进程的 `ps %cpu` 样本中位数均为 0.0%。这些数值只覆盖 scrcpy 客户端进程和本次采样时段。关闭后 Android 已释放两个虚拟显示器。复跑时给 `tests/mac_windows.py` 增加 `--sample-seconds 120`。原始采样（`.local-cf/lan-test/mac-resources/result.json`）
 
-同机 HTTPS 入口三轮各 100 次浏览器触摸至视频变色采样全部完成。P50 分别为 166.9、166.9、166.8 ms，P95 分别为 183.9、199.9、183.7 ms。此轮关闭 Mac 个人版测试 VM，Lima 服务端、Mac 转发和 Chrome 均在同一物理机。结果不含 Wi-Fi 空口传输。[原始样本](.local-cf/lan-test/latency.json)
+同机 HTTPS 入口三轮各 100 次浏览器触摸至视频变色采样全部完成。P50 分别为 166.9、166.9、166.8 ms，P95 分别为 183.9、199.9、183.7 ms。此轮关闭 Mac 个人版测试 VM，Lima 服务端、Mac 转发和 Chrome 均在同一物理机。结果不含 Wi-Fi 空口传输。原始样本（`.local-cf/lan-test/latency.json`）
 
 ## 已有功能
 
@@ -69,37 +69,37 @@ Mac 两个静态应用窗口在可见和最小化状态各采样 120 秒，每�
 - [x] **共用测试环境。** 专用直启克隆、输入变色与固定速度滚动页面、来宾帧时间采样和宿主窗口变色回归已通过。报告含 APK 摘要、来宾指纹及 QEMU 参数。下文列出复跑命令和采样边界。
 - [x] **本机 Web 串流。** Chrome 在已启动的 CVD 上完成两次连接、触控、键盘和音频回归。
 - [ ] **目标内网串流。** 用户当前没有第二台物理设备，保留现有单客户端白名单。取得设备后从获准地址复验内网访问。实测首帧、连续画面、触控、键盘、音频和断线重连，记录使用的编解码器和网络路径。当前 Linux 启动参数已打开 WebRTC，Darwin 默认关闭。通过条件为浏览器能完成一次应用操作并读回结果。[Linux 启动实现](cvd_host.py) · [Darwin 配置](cf.sh)
-- [x] **Mac 应用独立窗口。** 已在一台 VM 上按包打开两个独立显示器，核对两应用的点击记录和显示器 ID、调整窗口后的来宾尺寸与解码纹理，以及关闭一个窗口后另一个应用继续响应。实测使用 Android 软件 AVC 编码、Mac VideoToolbox 解码和 Metal 呈现。[双窗口回归](tests/mac_windows.py) · [本机验收记录](.local-cf/performance/windows-live-log/result.json)
+- [x] **Mac 应用独立窗口。** 已在一台 VM 上按包打开两个独立显示器，核对两应用的点击记录和显示器 ID、调整窗口后的来宾尺寸与解码纹理，以及关闭一个窗口后另一个应用继续响应。实测使用 Android 软件 AVC 编码、Mac VideoToolbox 解码和 Metal 呈现。[双窗口回归](tests/mac_windows.py) · 本机验收记录（`.local-cf/performance/windows-live-log/result.json`）
 
-嵌套 Linux 的 QEMU/KVM 对照中，浏览器 Chrome 已发现 `cvd-1`、ICE 已连接，等待 45 秒后视频元素仍为空，控制台报告 `Unknown display id: 0`。启动日志给出 QEMU 输出 `-vnc 127.0.0.1:544`，WebRTC 同时监听 Wayland 套接字。尚缺 QEMU 向该套接字提交帧的证据。[浏览器报告](.local-cf/performance/web-lima-01/result.json) · [宿主日志摘要](.local-cf/performance/web-lima-01/host.txt)
+嵌套 Linux 的 QEMU/KVM 对照中，浏览器 Chrome 已发现 `cvd-1`、ICE 已连接，等待 45 秒后视频元素仍为空，控制台报告 `Unknown display id: 0`。启动日志给出 QEMU 输出 `-vnc 127.0.0.1:544`，WebRTC 同时监听 Wayland 套接字。尚缺 QEMU 向该套接字提交帧的证据。浏览器报告（`.local-cf/performance/web-lima-01/result.json`） · 宿主日志摘要（`.local-cf/performance/web-lima-01/host.txt`）
 
-独立的 crosvm 对照采用相同构建和来宾 SwiftShader。启动参数将显示输出接到 `frames.sock`；Chrome 首次连接在 2.07 s 收到可解码画面，统计记录 3 个 VP8 帧，第二次连接 45 s 超时。该来宾的 ADB 已在线并通过序列号核对。启动约 698 s 时 Android 包管理服务仍未注册，日志记录 Zygote 的 JIT 线程收到 SIGABRT。框架失败和重连失败各自的原因未查明。该次实验未完成应用点击、键盘和音频验收。后续本机实验的两次完整连接已通过，见上表；早期 Zygote 异常的根因未单独证实。需要判断问题是否与嵌套虚拟化有关时，可在原生 ARM64/KVM 宿主上做对照。性能与容量在实际部署硬件上测量。[浏览器媒体报告](.local-cf/performance/web-crosvm-media/result.json) · [crosvm 日志摘要](.local-cf/performance/web-crosvm-boot/host.txt)
+独立的 crosvm 对照采用相同构建和来宾 SwiftShader。启动参数将显示输出接到 `frames.sock`；Chrome 首次连接在 2.07 s 收到可解码画面，统计记录 3 个 VP8 帧，第二次连接 45 s 超时。该来宾的 ADB 已在线并通过序列号核对。启动约 698 s 时 Android 包管理服务仍未注册，日志记录 Zygote 的 JIT 线程收到 SIGABRT。框架失败和重连失败各自的原因未查明。该次实验未完成应用点击、键盘和音频验收。后续本机实验的两次完整连接已通过，见上表；早期 Zygote 异常的根因未单独证实。需要判断问题是否与嵌套虚拟化有关时，可在原生 ARM64/KVM 宿主上做对照。性能与容量在实际部署硬件上测量。浏览器媒体报告（`.local-cf/performance/web-crosvm-media/result.json`） · crosvm 日志摘要（`.local-cf/performance/web-crosvm-boot/host.txt`）
 
 两条显示路径可并行验证。Linux 浏览器串流可用即可推进 Web 版；Mac 创建虚拟显示器成功之后，仍须验证呈现、焦点和帧时间。若目标 App 拒绝在次显示器启动或内容受保护，应记录应用和具体表现，并保留整屏入口。
 
 ### 阶段二：交付一台内网共享手机
 
-- [x] **本机账号与设备页。** 三账号回环测试覆盖未登录页面、普通用户的管理权限限制、管理员的安装包列表、排队退出和持有人退出。接手者收到画面且输入通道就绪。单客户端 HTTPS 入口完成退出、重新领取及后续触摸和键盘复测。设备健康状态与领取条件另有模拟节点回归。[回环角色回归](.local-cf/lan-test/logout-roles-01.json) · [HTTPS 退出回归](.local-cf/lan-test/logout-lan-01.json) · [状态用例](shared/main_test.go)
+- [x] **本机账号与设备页。** 三账号回环测试覆盖未登录页面、普通用户的管理权限限制、管理员的安装包列表、排队退出和持有人退出。接手者收到画面且输入通道就绪。单客户端 HTTPS 入口完成退出、重新领取及后续触摸和键盘复测。设备健康状态与领取条件另有模拟节点回归。回环角色回归（`.local-cf/lan-test/logout-roles-01.json`） · HTTPS 退出回归（`.local-cf/lan-test/logout-lan-01.json`） · [状态用例](shared/main_test.go)
 - [ ] **团队登录。** 受信 Unix 套接字的身份映射已通过回归。接入团队现有身份源后，在目标环境验证登录、登出、撤权和节点内部 API、ADB、原始串流入口的访问范围。
 - [x] **独占控制与会话撤销。** 按设备保存控制者、租约期限和会话代次。验证两人同时申请时只有一人成功；主动释放、断线过期或管理员收回后，撤销旧媒体会话、输入通道及未执行的控制命令。用两个浏览器证明旧标签页无法继续看画面或输入，接手者可继续原有 Android 任务。
-- [x] **单设备状态与后台任务。** 网关按 CVD 目录绑定设备并核对实际状态，串行执行启停、安装与诊断。任务记录含请求标识、操作人、结果与耗时。重启回归覆盖中断任务和重复请求。[启动](.local-cf/performance/shared-lab/admin-start.json) · [关机](.local-cf/performance/shared-lab/admin-stop.json) · [回归用例](shared/main_test.go)
-- [x] **实验节点资产记录。** 记录 Lima 节点、CVD 数据目录、实例名及经设备校验后取得的 Android 构建指纹。离线报告保留同一设备最后核实的构建和时间。[报告与定时检查](.local-cf/lan-test/service-check.log)
+- [x] **单设备状态与后台任务。** 网关按 CVD 目录绑定设备并核对实际状态，串行执行启停、安装与诊断。任务记录含请求标识、操作人、结果与耗时。重启回归覆盖中断任务和重复请求。启动（`.local-cf/performance/shared-lab/admin-start.json`） · 关机（`.local-cf/performance/shared-lab/admin-stop.json`） · [回归用例](shared/main_test.go)
+- [x] **实验节点资产记录。** 记录 Lima 节点、CVD 数据目录、实例名及经设备校验后取得的 Android 构建指纹。离线报告保留同一设备最后核实的构建和时间。报告与定时检查（`.local-cf/lan-test/service-check.log`）
 - [x] **APK、截图与关机恢复。** 上传文件按管理员划分目录并限制容量，截图下载到当前浏览器，诊断由管理员读取。备份包含设备镜像和持久数据，已在新目录恢复启动并读回标记。
 - [ ] **备份运维。** 本轮按用户决定暂缓异机灾备。同机测量完整导出、传输、恢复和停机耗时；已提供按天预览和离线清理的[可配置保留策略](shared/retention.py)，过期任务保留防止重复执行所需的请求标识。实际保留天数待运行方指定。本轮备份保存在承载 Lima 的同一台 Mac。
 - [x] **Lima 节点运行维护。** 用户级 systemd 运行网关，每五分钟采集节点状态和磁盘余量。以高于实测余量的阈值验证命令退出码 2。运行说明包括节点准备、日志查询和单客户端 HTTPS 接入。[部署说明](shared/README.md)
-- [x] **告警投递。** Lima 的独立阈值检查触发错误级 journal 事件和可选 JSON webhook。回环接收器首次返回 503，重试返回 204。两次请求和 journal 的 invocation ID 一致。[演练记录](.local-cf/lan-test/webhook-drill-01.log) · [部署配置](shared/README.md#linux-本地告警)
+- [x] **告警投递。** Lima 的独立阈值检查触发错误级 journal 事件和可选 JSON webhook。回环接收器首次返回 503，重试返回 204。两次请求和 journal 的 invocation ID 一致。演练记录（`.local-cf/lan-test/webhook-drill-01.log`） · [部署配置](shared/README.md#linux-本地告警)
 - [ ] **目标部署验收。** 在实际部署宿主上测量容量，核对实际告警系统收到并通知。宿主、容量目标和接收端待部署方指定。
 
-- [x] **排队与交接。** 等待者按申请顺序领取；重复排队保持原位置，队首离开或领取超时后顺延。浏览器可在保留租约时重建媒体连接。三账号排队和撤销已通过。修正后，部署入口通过 14 项连接与交接检查，独立新建连接通过 12/12；历史失败保留在[性能报告](PERFORMANCE.md)。[队列回归](shared/main_test.go) · [浏览器交接](.local-cf/lan-test/queue-1795566031/result.json)
-- [x] **本机服务恢复。** Lima 冷启动后核对数据卷与 KVM，启动 Android、网关和节点检查计时器，恢复 Mac 回环转发。已实测重启后 HTTPS 触摸与键盘操作。[启动脚本](shared/lima-start.sh) · [浏览器记录](.local-cf/lan-test/cold-browser.json)
+- [x] **排队与交接。** 等待者按申请顺序领取；重复排队保持原位置，队首离开或领取超时后顺延。浏览器可在保留租约时重建媒体连接。三账号排队和撤销已通过。修正后，部署入口通过 14 项连接与交接检查，独立新建连接通过 12/12；历史失败保留在[性能报告](PERFORMANCE.md)。[队列回归](shared/main_test.go) · 浏览器交接（`.local-cf/lan-test/queue-1795566031/result.json`）
+- [x] **本机服务恢复。** Lima 冷启动后核对数据卷与 KVM，启动 Android、网关和节点检查计时器，恢复 Mac 回环转发。已实测重启后 HTTPS 触摸与键盘操作。[启动脚本](shared/lima-start.sh) · 浏览器记录（`.local-cf/lan-test/cold-browser.json`）
 
 ### 阶段三：交付 Mac 个人版
 
 - [x] **本地安装与启动。** 提供镜像选择或准备入口，核对校验值、磁盘空间和所需工具；显示启动进度、可操作状态和失败原因。用新的用户数据目录完成首次启动、安装 APK、关机和重启，核对数据保留。
-- [x] **普通应用窗口与重启。** 可列表、启动、聚焦和关闭窗口。实测从竖向 480 × 608 调整为横向 640 × 448，解码纹理随尺寸变化。冷重启测试应用后仍使用同一虚拟显示器，两个应用都能继续接收输入。[窗口重启报告](.local-cf/lan-test/mac-landscape/result.json)
-- [x] **窗口兼容性。** Android 设置和 v2rayNG 2.3.14 分别在次显示器打开，宿主纹理由 720 × 1280 调整为 640 × 448。测试在 v2rayNG 所属显示器关闭首次通知权限提示并为本次安装固定拒绝状态。两个应用经启动器切回显示器 0 时复用同一可见镜像。固定方向测试应用显式拒绝次显示器后也通过该入口回退。[真实应用](.local-cf/lan-test/real-windows-05/result.json) · [拒绝后的回退](.local-cf/lan-test/launcher-headless-fallback.json)
+- [x] **普通应用窗口与重启。** 可列表、启动、聚焦和关闭窗口。实测从竖向 480 × 608 调整为横向 640 × 448，解码纹理随尺寸变化。冷重启测试应用后仍使用同一虚拟显示器，两个应用都能继续接收输入。窗口重启报告（`.local-cf/lan-test/mac-landscape/result.json`）
+- [x] **窗口兼容性。** Android 设置和 v2rayNG 2.3.14 分别在次显示器打开，宿主纹理由 720 × 1280 调整为 640 × 448。测试在 v2rayNG 所属显示器关闭首次通知权限提示并为本次安装固定拒绝状态。两个应用经启动器切回显示器 0 时复用同一可见镜像。固定方向测试应用显式拒绝次显示器后也通过该入口回退。真实应用（`.local-cf/lan-test/real-windows-05/result.json`） · 拒绝后的回退（`.local-cf/lan-test/launcher-headless-fallback.json`）
 - [ ] **物理宿主睡眠与唤醒。** 按用户决定暂缓，待允许中断当前 Mac 和 Lima 的时间段再验收。
-- [x] **输入与桌面集成。** 双窗口实测覆盖按窗口点击、滚动、键盘和缩放。独立编辑框支持宿主输入法选词后提交到已聚焦的普通 Android EditText，核对来宾窗口、控件路径和原值。已实测中文、emoji、选词确认和取消。输入法组合发生在 Mac 编辑框内。[输入法回归](.local-cf/lan-test/mac-ime-07/result.json)
+- [x] **输入与桌面集成。** 双窗口实测覆盖按窗口点击、滚动、键盘和缩放。独立编辑框支持宿主输入法选词后提交到已聚焦的普通 Android EditText，核对来宾窗口、控件路径和原值。已实测中文、emoji、选词确认和取消。输入法组合发生在 Mac 编辑框内。输入法回归（`.local-cf/lan-test/mac-ime-07/result.json`）
 - [x] **呈现与资源释放。** 已测单窗、三窗活动、静止及最小化时的应用绘制、scrcpy 输出、宿主呈现与 CPU/RSS。短时跟踪记录了逐应用缓冲计数；关闭后按 PID 与显示器 ID 验证虚拟显示器、服务进程和活动编码器已释放。内部缓冲字节数尚不可见。[数据与限制](PERFORMANCE.md#mac-编码器释放与缓冲队列)
 
 ### 阶段四：按测量结果选择优化与扩展
@@ -126,9 +126,9 @@ ls "$runtime/Frameworks"
 
 ### 当前实现与复跑入口
 
-2026-11-24 至 25 日在 Mac17,9、Android 构建 14781626、QEMU/HVF、4 vCPU、3072 MiB、SwiftShader 下测试。原 Cocoa 配置的 720 × 1280 滚动场景三轮分别采集 4497、4498、4498 个来宾帧，回调丢失均为 0。Android 报告刷新率 37.496 Hz，各轮绘制耗时 P95 分别为 20.71、5.93、5.88 ms，第一轮偏高的原因未查明。[三轮报告](.local-cf/performance/cocoa-scroll-01/result.json)
+2026-11-24 至 25 日在 Mac17,9、Android 构建 14781626、QEMU/HVF、4 vCPU、3072 MiB、SwiftShader 下测试。原 Cocoa 配置的 720 × 1280 滚动场景三轮分别采集 4497、4498、4498 个来宾帧，回调丢失均为 0。Android 报告刷新率 37.496 Hz，各轮绘制耗时 P95 分别为 20.71、5.93、5.88 ms，第一轮偏高的原因未查明。三轮报告（`.local-cf/performance/cocoa-scroll-01/result.json`）
 
-输入测试同时发现原 Cocoa 配置交换了红、蓝通道。Android 截图蓝色，窗口采样为红色占主导；直启采用与 Darwin CVD 一致的 `use-bgra=on` 后，100 次变色全部读回，P50 为 85.08 ms，P95 为 107.27 ms。指标包含 ADB 进程启动、Android 输入、窗口显示和捕获回调，不代表物理输入到像素发光的延迟。本轮同时启动过本机 Linux 实验节点，后续性能对照应固定宿主负载。[修正前报告](.local-cf/performance/input-color-check/result.json) · [修正后原始样本](.local-cf/performance/input-confirmed-01/result.json)
+输入测试同时发现原 Cocoa 配置交换了红、蓝通道。Android 截图蓝色，窗口采样为红色占主导；直启采用与 Darwin CVD 一致的 `use-bgra=on` 后，100 次变色全部读回，P50 为 85.08 ms，P95 为 107.27 ms。指标包含 ADB 进程启动、Android 输入、窗口显示和捕获回调，不代表物理输入到像素发光的延迟。本轮同时启动过本机 Linux 实验节点，后续性能对照应固定宿主负载。修正前报告（`.local-cf/performance/input-color-check/result.json`） · 修正后原始样本（`.local-cf/performance/input-confirmed-01/result.json`）
 
 同一副本随后使用相同测试 APK，在 720 × 1280 两条路径上各测三轮，每轮 100 次，600 次均成功。每轮用相同的 ADB 命令定向写入相应显示器，再用 ScreenCaptureKit 读取对应窗口。运行顺序为整屏→独立窗口、独立窗口→整屏、整屏→独立窗口；同期 Linux 对照实例正在启动。下表各项单位为 ms。
 
@@ -201,8 +201,8 @@ python3 -B tests/mac_windows.py --device perf-baseline \
 | Mac 三窗口 | 比较一窗滚动、一动两静、三窗滚动和全部最小化；三窗正式验收逐秒要求每窗至少 30 个不同画面，并记录客户端帧率、CPU、RSS 和显示器释放 | [多窗口采样](tests/mac_window_load.py) |
 | Mac 输入法 | 在目标次显示器的普通输入框读回中文及 emoji；本机输入法确认候选词后写入，取消编辑保留原值 | [原生编辑框回归](tests/mac_text_edit.py)；目前使用独立 AppKit 编辑框 |
 
-固定 H.264 视频源为 720 × 480、30 fps，浏览器接收 720 × 1280 的 Android 显示画面。三轮视频回调频率分别为 56.46、55.92、57.81 次/秒，三轮帧间隔 P95 都为 33.3 ms。抽样像素在每轮都有变化。浏览器可以重复呈现同一源帧，此指标只描述显示串流。[采样数据](.local-cf/lan-test/web-scenes-cold/video.json) · [实验环境](.local-cf/lan-test/web-scenes-cold/environment.txt)
+固定 H.264 视频源为 720 × 480、30 fps，浏览器接收 720 × 1280 的 Android 显示画面。三轮视频回调频率分别为 56.46、55.92、57.81 次/秒，三轮帧间隔 P95 都为 33.3 ms。抽样像素在每轮都有变化。浏览器可以重复呈现同一源帧，此指标只描述显示串流。采样数据（`.local-cf/lan-test/web-scenes-cold/video.json`） · 实验环境（`.local-cf/lan-test/web-scenes-cold/environment.txt`）
 
 控制路径对照使用同一媒体端口，按回环/HTTPS、HTTPS/回环、回环/HTTPS 的顺序每个入口各执行三轮。单轮保留 100 次输入及浏览器对网关响应的计时。网关响应表示输入已送入数据通道；来宾实际处理仍需以画面变化确认。每次连接失败单独计入报告。[对照脚本](tests/shared_paired.sh)
 
-固定 3D 场景使用 OpenGL ES 绘制旋转立方体，来宾日志报告 ANGLE/SwiftShader。三轮浏览器呈现回调频率为 55.7、55.7、57.3 次/秒，P95 均为 33.3 ms。两种场景共六轮均完成，测试脚本在采样后另报命令未找到，外层退出码为 127；清理日志记录了测试包卸载和触摸页恢复。[3D 原始数据](.local-cf/lan-test/web-scenes-cold/3d.json) · [运行日志](.local-cf/lan-test/scenes-cold.log)
+固定 3D 场景使用 OpenGL ES 绘制旋转立方体，来宾日志报告 ANGLE/SwiftShader。三轮浏览器呈现回调频率为 55.7、55.7、57.3 次/秒，P95 均为 33.3 ms。两种场景共六轮均完成，测试脚本在采样后另报命令未找到，外层退出码为 127；清理日志记录了测试包卸载和触摸页恢复。3D 原始数据（`.local-cf/lan-test/web-scenes-cold/3d.json`） · 运行日志（`.local-cf/lan-test/scenes-cold.log`）

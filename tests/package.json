@@ -1,0 +1,9 @@
+{
+  "name": "cuttlefish-mac-browser-tests",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Playwright browser E2E and streaming benchmark scripts for cuttlefish-mac.",
+  "devDependencies": {
+    "playwright": "^1.52.0"
+  }
+}

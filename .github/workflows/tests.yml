@@ -16,6 +16,14 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s tests -v
+      - name: Compile-check macOS native helpers
+        if: runner.os == 'macOS'
+        run: |
+          xcrun clang -Wall -fobjc-arc -framework AppKit -framework ApplicationServices mac/windowctl.m -o /tmp/windowctl
+          xcrun clang -Wall -fobjc-arc -framework AppKit -framework ApplicationServices tests/mac_window_action.m -o /tmp/window-action
+          xcrun clang -Wall -fobjc-arc -framework AppKit -framework ApplicationServices tests/cocoa_window.m -o /tmp/cocoa-window
+          xcrun clang -Wall -framework CoreServices tests/cocoa_quit.c -o /tmp/cocoa-quit
+          xcrun swiftc -parse-as-library tests/mac_window_color.swift -o /tmp/window-color
 
   shared:
     runs-on: ubuntu-24.04
@@ -34,4 +42,10 @@ jobs:
         env:
           CGO_ENABLED: '0'
           GOOS: linux
+          GOARCH: arm64
+      - run: go build ./cmd/lan-relay
+        working-directory: shared
+        env:
+          CGO_ENABLED: '0'
+          GOOS: darwin
           GOARCH: arm64

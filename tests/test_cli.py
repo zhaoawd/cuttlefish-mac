@@ -82,6 +82,40 @@ class RoutingTests(unittest.TestCase):
                 cfctl.execute(args)
             shell.assert_not_called()
 
+    def test_api_command_caps_default_timeout_and_blocks_help_at_any_position(self):
+        import io
+        from contextlib import redirect_stderr, redirect_stdout
+        from cf_api import command, RequestError
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            for bad in (["device", "--help"], ["device", "clone", "--help"], ["device", "clone", "-h"]):
+                with self.subTest(bad=bad), self.assertRaises(RequestError) as ctx:
+                    command({"device": "original", "args": bad}, Path("."))
+                self.assertEqual(ctx.exception.status, 400)
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(err.getvalue(), "")
+        captured = {}
+
+        def fake_execute(args, *, artifacts=None, max_timeout=None):
+            captured["max_timeout"] = max_timeout
+            captured["args"] = args
+            return {"ok": True}
+
+        with patch("cf_api.execute", side_effect=fake_execute):
+            status, payload = command({"device": "linux-1", "args": ["device", "wait"]}, Path("."))
+            self.assertEqual(status, 200)
+            self.assertEqual(captured["max_timeout"], 900)
+            status, _ = command({"device": "original", "args": ["shell", "df", "-h"]}, Path("."))
+            self.assertEqual(status, 200)
+            self.assertEqual(captured["args"].command, ["df", "-h"])
+
+        args = cfctl.parser().parse_args(["--device", "linux-1", "device", "wait"])
+        with patch.object(cfctl, "Device") as mock_device:
+            mock_device.return_value.cvd = None
+            mock_device.return_value.ready.return_value = {"boot_completed": True}
+            cfctl.execute(args, max_timeout=900)
+            self.assertEqual(mock_device.call_args.args, ("linux-1", 900))
+
     def test_set_text_refuses_password_and_ambiguous_focus(self):
         device = cfctl.Device("original", 5)
         args = cfctl.parser().parse_args(["ui", "set-text", "--focused", "北京"])

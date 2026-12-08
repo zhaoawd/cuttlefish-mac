@@ -35,16 +35,18 @@ func (n *node) filesFor(user string) string {
 	sum := sha256.Sum256([]byte(user))
 	return filepath.Join(n.dir, "files", hex.EncodeToString(sum[:]))
 }
-func (s *server) fileCommand(c *client, r request) (any, error) {
-	if c.role != "admin" {
+func (s *server) fileCommand(c *client, user, role string, r request) (any, error) {
+	if role != "admin" {
 		return nil, errors.New("安装包管理需要管理员身份")
 	}
-	dir := s.node.filesFor(c.name)
+	dir := s.node.filesFor(user)
 	switch r.Action {
 	case "upload":
 		if !apkName.MatchString(r.Name) || r.Size <= 0 || r.Size > maxAPK || c.upload != nil {
 			return nil, errors.New("安装包名称、大小或上传状态无效")
 		}
+		s.filesMu.Lock()
+		defer s.filesMu.Unlock()
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
@@ -116,12 +118,17 @@ func (s *server) fileCommand(c *client, r request) (any, error) {
 		if _, err := io.Copy(h, u.file); err != nil {
 			return nil, err
 		}
-		if err := os.Link(u.file.Name(), u.dest); err != nil {
+		s.filesMu.Lock()
+		err := os.Link(u.file.Name(), u.dest)
+		s.filesMu.Unlock()
+		if err != nil {
 			return nil, fmt.Errorf("保存安装包: %w", err)
 		}
 		return map[string]string{"name": filepath.Base(u.dest), "sha256": hex.EncodeToString(h.Sum(nil))}, nil
 	case "files":
+		s.filesMu.Lock()
 		entries, err := os.ReadDir(dir)
+		s.filesMu.Unlock()
 		if err != nil && !os.IsNotExist(err) {
 			return nil, err
 		}
@@ -132,6 +139,20 @@ func (s *server) fileCommand(c *client, r request) (any, error) {
 			}
 		}
 		return items, nil
+	case "deleteFile":
+		if !apkName.MatchString(r.Name) {
+			return nil, errors.New("安装包名称无效")
+		}
+		s.filesMu.Lock()
+		defer s.filesMu.Unlock()
+		p := filepath.Join(dir, r.Name)
+		if err := os.Remove(p); err != nil {
+			if os.IsNotExist(err) {
+				return nil, errors.New("找不到指定安装包")
+			}
+			return nil, err
+		}
+		return map[string]string{"deleted": r.Name}, nil
 	}
 	return nil, errors.New("未知文件操作")
 }

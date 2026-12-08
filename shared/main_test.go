@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
@@ -196,4 +199,114 @@ func TestHandoffPreservesOrderAndExpiresReservation(t *testing.T) {
 	if len(s.queue) != 0 {
 		t.Fatal("expired reservation")
 	}
+}
+
+func TestQueueNotEvictedDuringAdminJobOrDowntime(t *testing.T) {
+	n := &node{health: "在线", active: true}
+	s := &server{node: n, ttl: time.Minute}
+	waiter := &client{name: "waiter", role: "user"}
+	s.queue = []*client{waiter}
+	s.claimUntil = time.Now().Add(-time.Second)
+
+	s.mu.Lock()
+	s.expireLocked()
+	s.mu.Unlock()
+	if len(s.queue) != 1 || s.queue[0] != waiter {
+		t.Fatal("waiter evicted while admin job was active")
+	}
+
+	n.active = false
+	n.health = "启动中"
+	s.claimUntil = time.Now().Add(-time.Second)
+	s.mu.Lock()
+	s.expireLocked()
+	s.mu.Unlock()
+	if len(s.queue) != 1 || s.queue[0] != waiter {
+		t.Fatal("waiter evicted while device was booting")
+	}
+
+	n.health = "在线"
+	s.claimUntil = time.Now().Add(-time.Second)
+	s.mu.Lock()
+	s.expireLocked()
+	s.mu.Unlock()
+	if len(s.queue) != 0 {
+		t.Fatal("waiter was not evicted after device became available and claim expired")
+	}
+}
+
+func TestDirtyRetireSetsCooldownEvenWithZeroSourceGrace(t *testing.T) {
+	s := &server{sourceGrace: 0}
+	now := time.Now()
+	m := &mediaSession{
+		mediaSource: &mediaSource{created: now},
+		keys:        map[string]bool{"KeyA": true},
+	}
+	s.retireMedia(m, true)
+	if !s.nextColdOffer.Equal(now.Add(20 * time.Second)) {
+		t.Fatalf("nextColdOffer = %v, want %v", s.nextColdOffer, now.Add(20*time.Second))
+	}
+}
+
+func TestFilesUploadListDeleteAndQuotaRelease(t *testing.T) {
+	run := t.TempDir()
+	n, lock, err := openNode(run, "cfctl.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	s := &server{node: n, ttl: time.Minute}
+	admin := &client{name: "admin", role: "admin"}
+	user := &client{name: "alice", role: "user"}
+
+	if _, err := s.handle(user, request{Action: "files"}); err == nil {
+		t.Fatal("non-admin listed files")
+	}
+	payload := []byte("fake-apk-payload-for-sha256-test")
+	sum := sha256.Sum256(payload)
+	if _, err := s.handle(admin, request{Action: "upload", Name: "demo.apk", Size: int64(len(payload))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.handle(admin, request{Action: "chunk", Data: base64.StdEncoding.EncodeToString(payload)}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.handle(admin, request{Action: "finish"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := res.(map[string]string)
+	if meta["name"] != "demo.apk" || meta["sha256"] != hex.EncodeToString(sum[:]) {
+		t.Fatalf("unexpected finish meta: %v", meta)
+	}
+	listed, err := s.handle(admin, request{Action: "files"})
+	if err != nil || len(listed.([]string)) != 1 || listed.([]string)[0] != "demo.apk" {
+		t.Fatalf("unexpected files list: %v %v", listed, err)
+	}
+	if _, err := s.handle(admin, request{Action: "deleteFile", Name: "demo.apk"}); err != nil {
+		t.Fatal(err)
+	}
+	listed, err = s.handle(admin, request{Action: "files"})
+	if err != nil || len(listed.([]string)) != 0 {
+		t.Fatalf("expected empty list after delete: %v %v", listed, err)
+	}
+	if _, err := s.handle(admin, request{Action: "upload", Name: "demo.apk", Size: int64(len(payload))}); err != nil {
+		t.Fatalf("re-upload after delete failed: %v", err)
+	}
+	admin.abortUpload()
+}
+
+func TestOpenNodeIgnoresNonJobJsonFiles(t *testing.T) {
+	run := t.TempDir()
+	dir := filepath.Join(run, ".cf-shared")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "notes.json"), []byte("{not-json"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, lock, err := openNode(run, "cfctl.py")
+	if err != nil {
+		t.Fatalf("openNode failed on non-job json: %v", err)
+	}
+	lock.Close()
 }

@@ -238,7 +238,8 @@ def serial_echo(directory, deadline):
     if not fifo.is_fifo():
         return False
     token = "CFCTL" + secrets.token_hex(6)
-    with (directory / "boot.log").open("rb") as log:
+    until = min(deadline, time.monotonic() + 2)
+    with lock(directory / "serial.lock", deadline=until), (directory / "boot.log").open("rb") as log:
         log.seek(0, os.SEEK_END)
         fd = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)
         try:
@@ -246,7 +247,6 @@ def serial_echo(directory, deadline):
         finally:
             os.close(fd)
         data = b""
-        until = min(deadline, time.monotonic() + 2)
         while time.monotonic() < until:
             data += log.read(65536)
             if token.encode() in data.splitlines():
@@ -446,7 +446,7 @@ class UiTimeout(TimeoutError):
         super().__init__(f"{device.name} 的 ui {action} 超时，诊断目录为 {folder}")
 
 
-def execute(args, *, artifacts=None):
+def execute(args, *, artifacts=None, max_timeout=None):
     if args.timeout is None:
         args.timeout = 240 if args.group == "snapshot" or (
             args.group == "device" and args.action in ("clone", "start", "stop")) else 30
@@ -457,6 +457,8 @@ def execute(args, *, artifacts=None):
                 args.timeout = 300
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("--timeout 必须为有限正数")
+    if max_timeout is not None and args.timeout > max_timeout:
+        args.timeout = max_timeout
     if args.group == "api":
         from cf_api import serve
         return serve(args.port, args.ws_port)
@@ -569,8 +571,8 @@ def execute(args, *, artifacts=None):
     return d.shell(*args.command)
 
 
-def parser():
-    cli = argparse.ArgumentParser(description=__doc__)
+def parser(add_help=True):
+    cli = argparse.ArgumentParser(description=__doc__, add_help=add_help)
     cli.add_argument("--device", metavar="NAME")
     cli.add_argument("--timeout", type=float)
     cli.add_argument("--json", action="store_true")
@@ -578,8 +580,8 @@ def parser():
     groups = cli.add_subparsers(dest="group", required=True)
 
     def actions(name, commands):
-        subs = groups.add_parser(name).add_subparsers(dest="action", required=True)
-        return {cmd: subs.add_parser(cmd) for cmd in commands.split()}
+        subs = groups.add_parser(name, add_help=add_help).add_subparsers(dest="action", required=True)
+        return {cmd: subs.add_parser(cmd, add_help=add_help) for cmd in commands.split()}
 
     device = actions("device", "list status wait start stop clone delete")
     device["start"].add_argument("--reconnect-snapshots", action="store_true", help="为此 Darwin CVD 运行目录启用重连快照")
@@ -611,9 +613,9 @@ def parser():
             selection.add_argument(flag)
         if cmd == "set-text":
             selection.add_argument("--focused", action="store_true")
-    groups.add_parser("logs").add_argument("--lines", type=int, default=100)
-    groups.add_parser("shell").add_argument("command", nargs=argparse.REMAINDER)
-    groups.add_parser("doctor")
+    groups.add_parser("logs", add_help=add_help).add_argument("--lines", type=int, default=100)
+    groups.add_parser("shell", add_help=add_help).add_argument("command", nargs=argparse.REMAINDER)
+    groups.add_parser("doctor", add_help=add_help)
     window = actions("window", "open list close launcher edit")
     window["launcher"].add_argument("--search", default="", help="筛选包名")
     window["launcher"].add_argument("--main-display", action="store_true", help="在 Android 主显示器启动")
@@ -637,7 +639,7 @@ def failure(exc):
     return result
 
 
-if __name__ == "__main__":
+def main():
     args = parser().parse_args()
     try:
         result = execute(args)
@@ -653,3 +655,7 @@ if __name__ == "__main__":
         print(result)
     else:
         print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

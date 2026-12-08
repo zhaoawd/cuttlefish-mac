@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cuttlefish-mac"
+version = "0.1.0"
+description = "Run and control Android 16 ARM64 Cuttlefish virtual devices on Apple Silicon macOS and ARM64 Linux."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+api = ["websockets==15.0.1"]
+ble = ["bumble[android]==0.0.236"]
+all = ["websockets==15.0.1", "bumble[android]==0.0.236"]
+
+[project.scripts]
+cfctl = "cfctl:main"
+
+[tool.setuptools]
+py-modules = [
+  "apply_sparse",
+  "cf_api",
+  "cfctl",
+  "cvd_host",
+  "cvd_snapshot",
+  "desktop_windows",
+  "instance_store",
+  "phone",
+  "prepare_phone",
+  "recovery",
+]

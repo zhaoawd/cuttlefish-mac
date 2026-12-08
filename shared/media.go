@@ -44,15 +44,42 @@ type mediaSession struct {
 	cancelViewer context.CancelFunc
 	keys         map[string]bool
 	touching     bool
+	lastX, lastY int
 }
 
 func (m *mediaSession) closeViewer() {
-	m.cancelViewer()
-	m.down.Close()
+	if m.cancelViewer != nil {
+		m.cancelViewer()
+	}
+	if m.down != nil {
+		m.down.Close()
+	}
+}
+func (m *mediaSession) releasePendingInput() {
+	if m.input == nil || m.input.ReadyState() != webrtc.DataChannelStateOpen {
+		return
+	}
+	if m.touching {
+		evt, _ := json.Marshal(map[string]any{
+			"type": "multi-touch", "id": []int{0}, "x": []int{m.lastX}, "y": []int{m.lastY},
+			"down": 0, "device_label": "display_0",
+		})
+		_ = m.input.SendText(string(evt))
+		m.touching = false
+	}
+	for key := range m.keys {
+		evt, _ := json.Marshal(map[string]string{"type": "keyboard", "keycode": key, "event_type": "keyup"})
+		_ = m.input.SendText(string(evt))
+		delete(m.keys, key)
+	}
 }
 func (source *mediaSource) close() {
-	source.cancel()
-	source.up.Close()
+	if source.cancel != nil {
+		source.cancel()
+	}
+	if source.up != nil {
+		source.up.Close()
+	}
 }
 func (source *mediaSource) keyframe() {
 	if ssrc := source.videoSSRC.Load(); ssrc != 0 {
@@ -219,14 +246,32 @@ func (s *server) newMedia() (*mediaSession, context.Context, error) {
 // Pending input or an unhealthy source always ends the device connection.
 func (s *server) retireMedia(m *mediaSession, reuse bool) {
 	m.closeViewer()
-	pendingInput := m.touching || len(m.keys) > 0 || m.input.BufferedAmount() != 0
-	if s.sourceGrace > 0 && pendingInput {
+	buffered := uint64(0)
+	inputState := webrtc.DataChannelStateClosed
+	if m.input != nil {
+		buffered = m.input.BufferedAmount()
+		inputState = m.input.ReadyState()
+	}
+	held := m.touching || len(m.keys) > 0
+	pendingInput := held || buffered != 0
+	if pendingInput {
+		m.releasePendingInput()
+		cooldown := 20 * time.Second
+		if s.sourceGrace > 0 && s.sourceGrace < cooldown {
+			cooldown = s.sourceGrace
+		}
 		// Allow the short-lived CVD peer to finish teardown before asking for another offer.
-		s.nextColdOffer = m.created.Add(min(s.sourceGrace, 20*time.Second))
+		if until := m.created.Add(cooldown); until.After(s.nextColdOffer) {
+			s.nextColdOffer = until
+		}
+	}
+	upState := webrtc.PeerConnectionStateClosed
+	if m.up != nil {
+		upState = m.up.ConnectionState()
 	}
 	if !reuse || s.sourceGrace <= 0 || pendingInput ||
-		m.up.ConnectionState() != webrtc.PeerConnectionStateConnected || m.input.ReadyState() != webrtc.DataChannelStateOpen || m.videoPackets.Load() == 0 {
-		log.Printf("device media closed state=%s input=%s packets=%d held=%t buffered=%d", m.up.ConnectionState(), m.input.ReadyState(), m.videoPackets.Load(), m.touching || len(m.keys) > 0, m.input.BufferedAmount())
+		upState != webrtc.PeerConnectionStateConnected || inputState != webrtc.DataChannelStateOpen || m.videoPackets.Load() == 0 {
+		log.Printf("device media closed state=%s input=%s packets=%d held=%t buffered=%d", upState, inputState, m.videoPackets.Load(), held, buffered)
 		m.mediaSource.close()
 		return
 	}

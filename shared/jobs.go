@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -63,6 +64,9 @@ func openNode(run, cli string) (*node, *os.File, error) {
 		return nil, nil, err
 	}
 	for _, p := range files {
+		if !requestID.MatchString(strings.TrimSuffix(filepath.Base(p), ".json")) {
+			continue
+		}
 		var j job
 		b, e := os.ReadFile(p)
 		if e != nil {
@@ -161,48 +165,56 @@ func (n *node) check() {
 	n.health = health
 	n.Unlock()
 }
-func (n *node) submit(user, id, op string, occupied bool) (job, error) {
+func (n *node) beginSubmit(user, id, op string, occupied bool) (job, string, bool, bool, error) {
 	n.Lock()
 	defer n.Unlock()
 	apk, install := n.installFile(user, op)
 	if !requestID.MatchString(id) || (op != "start" && op != "stop" && op != "doctor" && !install) {
-		return job{}, errors.New("任务参数无效")
+		return job{}, "", false, false, errors.New("任务参数无效")
 	}
 	p := filepath.Join(n.dir, id+".json")
 	if b, err := os.ReadFile(p); err == nil {
 		var prev job
 		if e := json.Unmarshal(b, &prev); e != nil {
-			return job{}, e
+			return job{}, "", false, false, e
 		}
 		if prev.User != user || prev.Operation != op {
-			return job{}, errors.New("请求标识已被使用")
+			return job{}, "", false, false, errors.New("请求标识已被使用")
 		}
-		return prev, nil
+		return prev, "", false, true, nil
 	} else if !os.IsNotExist(err) {
-		return job{}, err
+		return job{}, "", false, false, err
 	}
 	if n.active || (occupied && op != "doctor") {
-		return job{}, errors.New("请等待当前任务结束并释放设备")
+		return job{}, "", false, false, errors.New("请等待当前任务结束并释放设备")
 	}
 	j := job{ID: id, User: user, Operation: op, State: "running", Started: time.Now().UTC()}
-	if err := n.store(j); err != nil {
-		return job{}, err
-	}
 	n.active = true
+	return j, apk, install, false, nil
+}
+func (n *node) commitSubmit(j job, apk string, install bool) error {
+	if err := n.store(j); err != nil {
+		n.Lock()
+		n.active = false
+		n.Unlock()
+		return err
+	}
+	n.Lock()
 	n.last = j
+	n.Unlock()
 	go func(j job) {
 		ctx, cancel := context.WithTimeout(context.Background(), 21*time.Minute)
 		defer cancel()
-		args := []string{"device", op}
+		args := []string{"device", j.Operation}
 		if install {
 			args = []string{"app", "install", apk}
 		}
-		if op == "doctor" {
+		if j.Operation == "doctor" {
 			args = []string{"doctor"}
 		}
 		result, err := n.command(ctx, "1200", args...)
-		if err == nil && op == "doctor" {
-			err = os.WriteFile(filepath.Join(n.dir, id+".diagnostic"), result, 0600)
+		if err == nil && j.Operation == "doctor" {
+			err = os.WriteFile(filepath.Join(n.dir, j.ID+".diagnostic"), result, 0600)
 		}
 		if err != nil {
 			j.State = "failed"
@@ -213,14 +225,24 @@ func (n *node) submit(user, id, op string, occupied bool) (job, error) {
 		now := time.Now().UTC()
 		j.Finished = &now
 		n.check()
-		n.Lock()
-		defer n.Unlock()
 		if err := n.store(j); err != nil {
 			j.State = "failed"
 			j.Error = err.Error()
 		}
+		n.Lock()
 		n.active = false
 		n.last = j
+		n.Unlock()
 	}(j)
+	return nil
+}
+func (n *node) submit(user, id, op string, occupied bool) (job, error) {
+	j, apk, install, existing, err := n.beginSubmit(user, id, op, occupied)
+	if err != nil || existing {
+		return j, err
+	}
+	if err := n.commitSubmit(j, apk, install); err != nil {
+		return job{}, err
+	}
 	return j, nil
 }
