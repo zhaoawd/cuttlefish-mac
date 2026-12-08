@@ -88,6 +88,41 @@ static int editText(void) {
     return 0;
 }
 
+static BOOL hasWindowInList(pid_t pid, CGWindowListOption options) {
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(options, kCGNullWindowID));
+    for (NSDictionary *window in windows) {
+        if ([window[(id)kCGWindowOwnerPID] intValue] == pid &&
+            [window[(id)kCGWindowLayer] intValue] == 0) return YES;
+    }
+    return NO;
+}
+
+static BOOL axWindowMinimized(pid_t pid, const char *title) {
+    if (!AXIsProcessTrusted()) return NO;
+    AXUIElementRef element = AXUIElementCreateApplication(pid);
+    CFTypeRef windows = NULL;
+    BOOL minimized = NO;
+    if (AXUIElementCopyAttributeValue(element, kAXWindowsAttribute, &windows) == kAXErrorSuccess) {
+        for (id item in (__bridge NSArray *)windows) {
+            AXUIElementRef w = (__bridge AXUIElementRef)item;
+            CFTypeRef value = NULL;
+            if (AXUIElementCopyAttributeValue(w, kAXTitleAttribute, &value) != kAXErrorSuccess) continue;
+            BOOL match = [(__bridge NSString *)value isEqualToString:@(title)];
+            CFRelease(value);
+            if (!match) continue;
+            CFTypeRef state = NULL;
+            if (AXUIElementCopyAttributeValue(w, kAXMinimizedAttribute, &state) == kAXErrorSuccess) {
+                minimized = CFEqual(state, kCFBooleanTrue);
+                CFRelease(state);
+            }
+            break;
+        }
+        CFRelease(windows);
+    }
+    CFRelease(element);
+    return minimized;
+}
+
 // 只聚焦已核对进程中的指定窗口。正常关闭使用应用自己的退出处理。
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -106,15 +141,29 @@ int main(int argc, char **argv) {
         long pid = strtol(argv[1], &end, 10);
         if (*end || pid <= 1 || pid > INT_MAX) return 2;
         if (!strcmp(argv[2],"visible")) {
-            NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,
-                                                                           kCGNullWindowID));
-            for (NSDictionary *window in windows) {
-                if ([window[(id)kCGWindowOwnerPID] intValue] == pid &&
-                    [window[(id)kCGWindowLayer] intValue] == 0) return 0;
-            }
-            return 1;
+            return hasWindowInList((pid_t)pid, kCGWindowListOptionOnScreenOnly) ? 0 : 1;
         }
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:(pid_t)pid];
+        if (!strcmp(argv[2],"state")) {
+            if (!app || app.terminated) {
+                puts("gone");
+                return 1;
+            }
+            if (axWindowMinimized((pid_t)pid, argv[3])) {
+                puts("minimized");
+                return 0;
+            }
+            if (hasWindowInList((pid_t)pid, kCGWindowListOptionOnScreenOnly)) {
+                puts("visible");
+                return 0;
+            }
+            if (hasWindowInList((pid_t)pid, kCGWindowListOptionAll)) {
+                puts("minimized");
+                return 0;
+            }
+            puts("none");
+            return 0;
+        }
         if (!app) return 1;
         if (!strcmp(argv[2],"close")) return [app terminate] ? 0 : 1;
         if (strcmp(argv[2],"focus")) return 2;

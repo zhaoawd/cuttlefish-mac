@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 
 from cvd_host import CvdHost, NAME as CVD_NAME, tcp_listeners, run_directory
 from instance_store import BUILTINS, LOCAL, OVERLAY, clone, delete_clone, devices, lock, snapshot, valid_name
-from phone import ROOT, disk_directory, persistent_disk, vm_headless, vm_running
+from phone import ROOT, disk_directory, persistent_disk, vm_headless, vm_network, vm_running
 
 LOCAL_ADB = ["adb", "-H", "127.0.0.1", "-P", "5037"]
 
@@ -406,6 +406,7 @@ def diagnose(device):
     else:
         state["qmp"] = None
     if state["qemu"] and not device.cvd:
+        state["network"] = vm_network(directory)
         try:
             state["serial_echo"] = serial_echo(directory, device.deadline)
         except OSError as exc:
@@ -471,6 +472,9 @@ def execute(args, *, artifacts=None, max_timeout=None):
     app_windows = args.group == "device" and action == "start" and args.app_windows
     if app_windows and (d.cvd or sys.platform != "darwin"):
         raise ValueError("--app-windows 仅适用于 Mac 直启实例")
+    enable_network = args.group == "device" and action == "start" and args.network
+    if enable_network and d.cvd:
+        raise ValueError("--network 仅适用于直启实例")
     if args.group == "device" and action == "stop" and args.force:
         if d.cvd:
             return d.cvd.lifecycle(d, action, force=True)
@@ -501,14 +505,19 @@ def execute(args, *, artifacts=None, max_timeout=None):
             elif vm_running(d.directory):
                 if app_windows and not vm_headless(d.directory):
                     raise ValueError("当前实例已使用 Cocoa 主窗口，请先正常关机再切换到独立窗口模式")
+                if enable_network and not vm_network(d.directory):
+                    raise ValueError("当前实例以离线网络启动，请先正常关机再使用 --network 启动")
                 state = d.status()
                 if state["boot_completed"]:
                     return state
                 if not state["owns_port"]:
                     raise RuntimeError("QEMU 进程未持有所选端口")
-            env = dict(os.environ, CF_PHONE=str(d.directory), CF_ADB_PORT=str(d.port))
+            env = dict(os.environ, CF_PHONE=str(d.directory), CF_ADB_PORT=str(d.port),
+                       CF_PHONE_TIMEOUT=str(max(10, int(d.deadline - time.monotonic()))))
             if app_windows:
                 env["CF_PHONE_DISPLAY"] = "none"
+            if enable_network:
+                env["CF_PHONE_NETWORK"] = "on"
             for key in ("ADB_SERVER_SOCKET", "ANDROID_ADB_SERVER_ADDRESS", "ANDROID_ADB_SERVER_PORT",
                         "CF_API_TOKEN"):
                 env.pop(key, None)
@@ -586,6 +595,7 @@ def parser(add_help=True):
     device = actions("device", "list status wait start stop clone delete")
     device["start"].add_argument("--reconnect-snapshots", action="store_true", help="为此 Darwin CVD 运行目录启用重连快照")
     device["start"].add_argument("--app-windows", action="store_true", help="启动 Mac 直启实例，仅通过独立应用窗口显示")
+    device["start"].add_argument("--network", action="store_true", help="为直启实例启用 SLIRP 外网 NAT 与 DNS")
     device["stop"].add_argument("--force", action="store_true", help="跳过 Android 关机并强制停止实例")
     device["clone"].add_argument("name")
     device["clone"].add_argument("--port", type=int)
@@ -616,17 +626,20 @@ def parser(add_help=True):
     groups.add_parser("logs", add_help=add_help).add_argument("--lines", type=int, default=100)
     groups.add_parser("shell", add_help=add_help).add_argument("command", nargs=argparse.REMAINDER)
     groups.add_parser("doctor", add_help=add_help)
-    window = actions("window", "open list close launcher edit")
+    window = actions("window", "open list close launcher edit status")
     window["launcher"].add_argument("--search", default="", help="筛选包名")
     window["launcher"].add_argument("--main-display", action="store_true", help="在 Android 主显示器启动")
     window["open"].add_argument("package")
     window["close"].add_argument("package")
     window["edit"].add_argument("package")
+    window["open"].add_argument("-d", "--detach", action="store_true", help="在后台托管应用窗口并立即返回终端")
     window["open"].add_argument("--size", default="720x1280")
     window["open"].add_argument("--dpi", type=int)
     window["open"].add_argument("--max-fps", type=int, help="限制新窗口的捕获帧率")
     window["open"].add_argument("--video-codec", choices=("h264", "vp8"), help="选择独立窗口的视频编码格式")
     window["open"].add_argument("--placement", choices=("left", "center", "right"), help="新窗口在主显示器的初始位置")
+    window["open"].add_argument("--audio", action="store_true", help="启用独立窗口的音频转发")
+    window["open"].add_argument("--no-auto-pause", action="store_true", help="禁用窗口最小化时的来宾编码自动挂起")
     window["open"].add_argument("--print-fps", action="store_true", help="输出 scrcpy 的呈现帧率")
     window["open"].add_argument("--verbose", action="store_true")
     return cli

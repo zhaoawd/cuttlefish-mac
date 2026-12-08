@@ -1,16 +1,16 @@
 """Mac 个人版的可启动应用和宿主窗口管理。"""
 import base64
-from contextlib import ExitStack
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from instance_store import LOCAL, lock
@@ -18,29 +18,101 @@ from phone import vm_headless
 
 PACKAGE = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*"
 PLACEMENTS = {"left": 0, "center": 0.5, "right": 1}
+MINIMIZE_DEBOUNCE_SECONDS = 1.0
+MINIMIZE_POLL_SECONDS = 0.4
 
 
-def start_client(device, cmd, env, directory, placement, headless, video_size):
-    with ExitStack() as files:
-        descriptors = ()
-        if headless:
-            for slot in ([placement] if placement else PLACEMENTS):
-                lease = files.enter_context((directory / ("placement-" + slot + ".lock")).open("a"))
-                try:
-                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except BlockingIOError:
-                    continue
-                # 锁随 scrcpy 的文件描述符释放，多个 cfctl 可同时打开窗口。
-                descriptors = (lease.fileno(),)
-                placement = slot
-                break
-        if placement:
-            x, y, width, height = map(int, device.run([window_helper(), "desktop"]).split())
-            video_width, video_height = video_size
-            expected_width = min(video_width, height * video_width // video_height, width)
-            offset = round((width - expected_width) * PLACEMENTS[placement])
-            cmd.extend([f"--window-x={x + offset}", f"--window-y={y + 8}"])
-        return subprocess.Popen(cmd, env=env, stdout=sys.stderr, pass_fds=descriptors)
+def discover_scid(scrcpy_pid, runner=None):
+    """从 macOS scrcpy 子进程 (adb shell ... scid=<hex>) 读取该窗口专属的 scid。"""
+    cmd = ["ps", "-ww", "-eo", "ppid=,command="]
+    if runner is not None:
+        output = runner(cmd, check=False)
+    else:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if proc.returncode != 0:
+            return None
+        output = proc.stdout
+    target = str(scrcpy_pid)
+    for line in output.splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or parts[0] != target:
+            continue
+        match = re.search(r"\bscid=([0-9a-fA-F]+)\b", parts[1])
+        if match:
+            return match.group(1).lower()
+    return None
+
+
+def write_state(path, record):
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as temp:
+        try:
+            json.dump(record, temp)
+            temp.flush()
+            os.replace(temp.name, path)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
+
+
+def live_record(device, state, title):
+    if not state.is_file():
+        return None
+    try:
+        record = json.loads(state.read_text())
+    except (OSError, ValueError):
+        state.unlink(missing_ok=True)
+        return None
+    pid = str(record.get("pid", ""))
+    signature = device.run(["ps", "-ww", "-p", pid, "-o", "lstart=,command="], check=False) if pid.isdecimal() else ""
+    if signature and signature == record.get("signature") and f"--window-title {title}" in signature:
+        return record
+    state.unlink(missing_ok=True)
+    return None
+
+
+def live_windows(device, directory):
+    """扫描并清理已结束的窗口状态文件，返回存活窗口的 {package: record}。"""
+    active = {}
+    if not directory.is_dir():
+        return active
+    for state in sorted(directory.glob("*.json")):
+        if state.name.startswith("_"):
+            continue
+        package = state.stem
+        if not re.fullmatch(PACKAGE, package):
+            continue
+        record = live_record(device, state, f"{device.name} · {package}")
+        if record is not None:
+            active[package] = record
+    return active
+
+
+def choose_placement(placement, headless, occupied=()):
+    if placement:
+        return placement
+    if not headless:
+        return None
+    for slot in PLACEMENTS:
+        if slot not in occupied:
+            return slot
+    return None
+
+
+def start_client(device, cmd, env, directory, placement, headless, video_size, *, occupied=None):
+    """按存活窗口占用情况计算初始坐标并启动 scrcpy（不传递任何锁 FD，避免被 adb 继承泄漏）。"""
+    if occupied is None:
+        occupied = {rec.get("placement") for rec in live_windows(device, directory).values() if rec.get("placement")}
+    slot = choose_placement(placement, headless, occupied)
+    launch_cmd = list(cmd)
+    if slot:
+        x, y, width, height = map(int, device.run([window_helper(), "desktop"]).split())
+        video_width, video_height = video_size
+        expected_width = min(video_width, height * video_width // video_height, width)
+        offset = round((width - expected_width) * PLACEMENTS[slot])
+        launch_cmd.extend([f"--window-x={x + offset}", f"--window-y={y + 8}"])
+    return subprocess.Popen(launch_cmd, env=env, stdout=sys.stderr), slot
 
 
 def window_helper():
@@ -55,6 +127,132 @@ def window_helper():
                             "ApplicationServices", source, "-o", compiled], check=True, timeout=30)
             os.replace(compiled, binary)
     return binary
+
+
+def query_window_state(helper, pid, title):
+    try:
+        proc = subprocess.run([helper, str(pid), "state", title], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return proc.stdout.strip() or ("gone" if proc.returncode else "unknown")
+
+
+def find_scrcpy_server_pids(serial, scid):
+    if not scid:
+        return []
+    cmd = ["adb", "-H", "127.0.0.1", "-P", "5037", "-s", serial, "shell", "ps", "-A", "-o", "PID,ARGS"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    token = f"scid={scid.lower()}"
+    pids = []
+    for line in proc.stdout.splitlines():
+        lower = line.lower()
+        if "com.genymobile.scrcpy.server" not in lower or token not in lower:
+            continue
+        first = line.split(None, 1)[0]
+        if first.isdecimal():
+            pids.append(int(first))
+    return pids
+
+
+def signal_scrcpy_server(serial, scid, sig):
+    pids = find_scrcpy_server_pids(serial, scid)
+    if not pids:
+        return False
+    cmd = ["adb", "-H", "127.0.0.1", "-P", "5037", "-s", serial, "shell",
+           "kill", f"-{sig}", *(str(p) for p in pids)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+        return proc.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def update_window_fields(guard, state, pid, **fields):
+    try:
+        with lock(guard, deadline=time.monotonic() + 2):
+            if not state.is_file():
+                return
+            record = json.loads(state.read_text())
+            if record.get("pid") != pid:
+                return
+            changed = any(record.get(k) != v for k, v in fields.items())
+            if changed:
+                record.update(fields)
+                write_state(state, record)
+    except (OSError, RuntimeError, ValueError):
+        pass
+
+
+class MinimizeThrottler:
+    """监听宿主窗口最小化状态，最小化防抖后挂起对应的 Android scrcpy-server，恢复或退出时立即唤醒。"""
+
+    def __init__(self, serial, scid, pid, title, guard, state, helper, *,
+                 debounce=MINIMIZE_DEBOUNCE_SECONDS, poll_interval=MINIMIZE_POLL_SECONDS):
+        self.serial = serial
+        self.scid = scid
+        self.pid = pid
+        self.title = title
+        self.guard = guard
+        self.state = state
+        self.helper = helper
+        self.debounce = debounce
+        self.poll_interval = poll_interval
+        self.stop_event = threading.Event()
+        self.seen_visible = False
+        self.minimized_since = None
+        self.paused = False
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def start(self):
+        self.thread.start()
+
+    def ensure_scid(self):
+        if not self.scid:
+            found = discover_scid(self.pid)
+            if found:
+                self.scid = found
+                update_window_fields(self.guard, self.state, self.pid, scid=found)
+        return self.scid
+
+    def step(self, window_state, now):
+        if window_state == "visible":
+            self.seen_visible = True
+            self.minimized_since = None
+            self.ensure_scid()
+            if self.paused:
+                signal_scrcpy_server(self.serial, self.scid, "CONT")
+                self.paused = False
+                update_window_fields(self.guard, self.state, self.pid, paused=False)
+        elif window_state == "minimized" and self.seen_visible:
+            if self.minimized_since is None:
+                self.minimized_since = now
+            elif not self.paused and now - self.minimized_since >= self.debounce:
+                scid = self.ensure_scid()
+                if scid and signal_scrcpy_server(self.serial, scid, "STOP"):
+                    self.paused = True
+                    update_window_fields(self.guard, self.state, self.pid, paused=True)
+        elif window_state == "gone":
+            return False
+        return True
+
+    def _run(self):
+        while not self.stop_event.wait(self.poll_interval):
+            status = query_window_state(self.helper, self.pid, self.title)
+            if not self.step(status, time.monotonic()):
+                return
+
+    def close(self):
+        self.stop_event.set()
+        if self.thread.is_alive():
+            self.thread.join(timeout=2)
+        if self.paused and self.scid:
+            signal_scrcpy_server(self.serial, self.scid, "CONT")
+            self.paused = False
 
 
 def edit_window(device, package):
@@ -108,13 +306,10 @@ def show_primary(device):
     title = device.name + " · Android 主显示器"
     helper = window_helper()
     with lock(state.with_suffix(".lock"), deadline=device.deadline):
-        if state.is_file():
-            record = json.loads(state.read_text())
-            pid = str(record["pid"])
-            signature = device.run(["ps", "-ww", "-p", pid, "-o", "lstart=,command="], check=False)
-            if signature and signature == record["signature"] and "--window-title " + title in signature:
-                device.run([helper, pid, "focus", title])
-                return
+        record = live_record(device, state, title)
+        if record is not None:
+            device.run([helper, str(record["pid"]), "focus", title])
+            return
         binary, env = scrcpy_client()
         with state.with_suffix(".log").open("w") as log:
             process = subprocess.Popen([binary, "--serial", device.serial, "--display-id=0", "--no-audio",
@@ -126,9 +321,7 @@ def show_primary(device):
             while process.poll() is None and time.monotonic() < device.deadline:
                 if subprocess.run([helper, pid, "visible", title]).returncode == 0:
                     signature = device.run(["ps", "-ww", "-p", pid, "-o", "lstart=,command="])
-                    with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as temp:
-                        json.dump({"pid": process.pid, "signature": signature}, temp)
-                    os.replace(temp.name, state)
+                    write_state(state, {"pid": process.pid, "signature": signature})
                     return
                 time.sleep(.15)
             raise RuntimeError(f"主显示器窗口未出现，见 {state.with_suffix('.log')}")
@@ -139,15 +332,72 @@ def show_primary(device):
             raise
 
 
+def spawn_detached_window(d, args, directory, state, title):
+    """拉起独立的后台窗口托管进程，等待窗口记录就绪后立即返回终端控制权。"""
+    log_path = directory / (args.package + ".log")
+    cmd = [sys.executable, "-B", str(Path(__file__).with_name("cfctl.py")),
+           "--device", d.name, "window", "open", args.package, "--size", args.size]
+    if args.dpi is not None:
+        cmd.extend(["--dpi", str(args.dpi)])
+    if getattr(args, "max_fps", None) is not None:
+        cmd.extend(["--max-fps", str(args.max_fps)])
+    if getattr(args, "video_codec", None):
+        cmd.extend(["--video-codec", args.video_codec])
+    if getattr(args, "placement", None):
+        cmd.extend(["--placement", args.placement])
+    if getattr(args, "audio", False):
+        cmd.append("--audio")
+    if getattr(args, "no_auto_pause", False):
+        cmd.append("--no-auto-pause")
+    if getattr(args, "print_fps", False):
+        cmd.append("--print-fps")
+    if getattr(args, "verbose", False):
+        cmd.append("--verbose")
+    with log_path.open("w") as log:
+        supervisor = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    helper = window_helper()
+    while time.monotonic() < d.deadline:
+        record = live_record(d, state, title)
+        if record is not None:
+            if query_window_state(helper, record["pid"], title) in ("visible", "minimized"):
+                return {"device": d.name, "package": args.package, "pid": record["pid"],
+                        "placement": record.get("placement"), "detached": True, "log": str(log_path)}
+        if supervisor.poll() is not None:
+            detail = log_path.read_text(errors="replace").strip().splitlines()
+            tail = detail[-1] if detail else f"退出码 {supervisor.returncode}"
+            raise RuntimeError(f"后台窗口启动失败：{tail}（详见 {log_path}）")
+        time.sleep(0.15)
+    raise RuntimeError(f"等待后台窗口出现超时，详见 {log_path}")
+
+
 def window_command(d, args):
     if sys.platform != "darwin":
         raise ValueError("独立窗口需要 macOS 图形会话")
+    directory = d.directory / ".control/windows"
+    if args.action == "status":
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        helper = window_helper()
+        with lock(directory / "_slots.lock", deadline=d.deadline):
+            active = live_windows(d, directory)
+        rows = []
+        for package, record in active.items():
+            title = f"{d.name} · {package}"
+            rows.append({
+                "package": package,
+                "pid": record["pid"],
+                "placement": record.get("placement"),
+                "scid": record.get("scid"),
+                "state": query_window_state(helper, record["pid"], title),
+                "paused": bool(record.get("paused", False)),
+                "log": str(directory / (package + ".log")) if (directory / (package + ".log")).is_file() else None,
+            })
+        return rows
     if args.action in ("list", "launcher"):
         d.ready()
         output = d.shell("cmd", "package", "query-activities", "--components", "-a",
                          "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER")
         packages = sorted({m[1] for line in output.splitlines()
-                       if (m := re.fullmatch(f"({PACKAGE})/[^\\s]+", line.strip()))})
+                           if (m := re.fullmatch(f"({PACKAGE})/[^\\s]+", line.strip()))})
         if args.action == "list":
             return packages
         if not packages:
@@ -168,37 +418,46 @@ def window_command(d, args):
             if not device.cvd and vm_headless(device.directory):
                 show_primary(device)
             return result
-        return subprocess.run([sys.executable, "-B", Path(__file__).with_name("cfctl.py"),
-                               "--device", d.name, "window", "open", selection], check=True).returncode
+        launched = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("cfctl.py")),
+                                   "--json", "--device", d.name, "window", "open", "--detach", selection],
+                                  capture_output=True, text=True, check=True)
+        return json.loads(launched.stdout)["result"]
     if not re.fullmatch(PACKAGE, args.package):
         raise ValueError("需要 Android 包名")
-    directory = d.directory / ".control/windows"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     state = directory / (args.package + ".json")
     guard = state.with_suffix(".lock")
+    slots_lock = directory / "_slots.lock"
     title = f"{d.name} · {args.package}"
     if args.action == "edit":
         with lock(guard, deadline=d.deadline):
-            if not state.is_file():
+            record = live_record(d, state, title)
+            if record is None:
                 raise ValueError("请先打开指定包的应用窗口")
-            record = json.loads(state.read_text())
-            pid = str(record["pid"])
-            signature = d.run(["ps", "-ww", "-p", pid, "-o", "lstart=,command="], check=False)
-            if not signature or signature != record["signature"] or f"--window-title {title}" not in signature:
-                raise ValueError("应用窗口已结束")
-            d.run([window_helper(), pid, "focus", title])
+            if record.get("paused") and record.get("scid"):
+                signal_scrcpy_server(d.serial, record["scid"], "CONT")
+            d.run([window_helper(), str(record["pid"]), "focus", title])
         return edit_window(d, args.package)
+    if args.action == "open" and getattr(args, "detach", False):
+        with lock(guard, deadline=d.deadline):
+            record = live_record(d, state, title)
+            if record is not None:
+                if record.get("paused") and record.get("scid"):
+                    signal_scrcpy_server(d.serial, record["scid"], "CONT")
+                d.run([window_helper(), str(record["pid"]), "focus", title])
+                return {"device": d.name, "package": args.package, "operation": "focus", "pid": int(record["pid"])}
+        return spawn_detached_window(d, args, directory, state, title)
+
+    throttler = None
     with lock(guard, deadline=d.deadline):
-        if state.is_file():
-            record = json.loads(state.read_text())
-            pid = str(record["pid"])
-            signature = d.run(["ps", "-ww", "-p", pid, "-o", "lstart=,command="], check=False)
-            if signature and signature == record["signature"] and f"--window-title {title}" in signature:
-                # AppKit 以 PID 定位对应的 scrcpy 应用；每个进程管理一个独立窗口。
-                operation = "close" if args.action == "close" else "focus"
-                d.run([window_helper(), pid, operation, title])
-                return {"device": d.name, "package": args.package, "operation": operation, "pid": int(pid)}
-            state.unlink()
+        record = live_record(d, state, title)
+        if record is not None:
+            if record.get("paused") and record.get("scid"):
+                signal_scrcpy_server(d.serial, record["scid"], "CONT")
+            # AppKit 以 PID 定位对应的 scrcpy 应用；每个进程管理一个独立窗口。
+            operation = "close" if args.action == "close" else "focus"
+            d.run([window_helper(), str(record["pid"]), operation, title])
+            return {"device": d.name, "package": args.package, "operation": operation, "pid": int(record["pid"])}
         if args.action == "close":
             return {"device": d.name, "package": args.package, "closed": True}
         d.ready()
@@ -212,7 +471,9 @@ def window_command(d, args):
             raise ValueError("--dpi 需要 72 至 1000 之间的整数")
         display = args.size + (f"/{args.dpi}" if args.dpi else "")
         cmd = [scrcpy, "--serial", d.serial, "--new-display=" + display, "--flex-display",
-               "--no-audio", "--start-app=" + args.package, "--window-title", title]
+               "--start-app=" + args.package, "--window-title", title]
+        if not getattr(args, "audio", False):
+            cmd.append("--no-audio")
         codec = getattr(args, "video_codec", None)
         headless = not d.cvd and vm_headless(d.directory)
         if headless:
@@ -228,26 +489,38 @@ def window_command(d, args):
             cmd.append("--print-fps")
         if args.verbose:
             cmd.append("--verbosity=verbose")
-        process = start_client(d, cmd, env, directory, getattr(args, "placement", None),
-                               headless, tuple(map(int, size.groups())))
-        try:
-            signature = d.run(["ps", "-ww", "-p", str(process.pid), "-o", "lstart=,command="], check=False)
-            if not signature or process.poll() is not None:
-                raise RuntimeError("scrcpy 启动失败")
-            with tempfile.NamedTemporaryFile("w", dir=directory, delete=False) as temp:
-                json.dump({"pid": process.pid, "signature": signature}, temp)
-            os.replace(temp.name, state)
-        except BaseException:
-            if process.poll() is None:
-                process.terminate()
-            process.wait()
-            raise
+        with lock(slots_lock, deadline=d.deadline):
+            occupied = {rec.get("placement") for rec in live_windows(d, directory).values() if rec.get("placement")}
+            process, slot = start_client(d, cmd, env, directory, getattr(args, "placement", None),
+                                         headless, tuple(map(int, size.groups())), occupied=occupied)
+            try:
+                signature = d.run(["ps", "-ww", "-p", str(process.pid), "-o", "lstart=,command="], check=False)
+                if not signature or process.poll() is not None:
+                    raise RuntimeError("scrcpy 启动失败")
+                scid = discover_scid(process.pid, runner=d.run)
+                write_state(state, {"pid": process.pid, "signature": signature, "placement": slot,
+                                    "scid": scid, "paused": False})
+            except BaseException:
+                if process.poll() is None:
+                    process.terminate()
+                process.wait()
+                raise
+        if not getattr(args, "no_auto_pause", False):
+            try:
+                helper = window_helper()
+            except (OSError, subprocess.SubprocessError):
+                helper = None
+            if helper is not None:
+                throttler = MinimizeThrottler(d.serial, scid, process.pid, title, guard, state, helper)
+                throttler.start()
     try:
         result = process.wait()
         if result:
             raise RuntimeError(f"scrcpy 退出码 {result}")
     finally:
+        if throttler is not None:
+            throttler.close()
         with lock(guard, deadline=time.monotonic() + 5):
-            if state.exists() and json.loads(state.read_text())["pid"] == process.pid:
+            if state.exists() and json.loads(state.read_text()).get("pid") == process.pid:
                 state.unlink()
     return {"device": d.name, "package": args.package, "closed": True}

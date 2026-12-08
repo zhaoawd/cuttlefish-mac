@@ -16,23 +16,177 @@ ROOT = Path(cfctl.__file__).parent
 
 class RoutingTests(unittest.TestCase):
     def test_window_positions_follow_client_lifetime(self):
-        from contextlib import ExitStack
-        from desktop_windows import start_client
+        from desktop_windows import start_client, write_state
         device = cfctl.Device("original", 5)
-        with tempfile.TemporaryDirectory() as tmp, ExitStack() as clients, \
-                patch("desktop_windows.window_helper"), patch.object(device, "run", return_value="0 0 1800 1000"):
+        alive = {}
+        with tempfile.TemporaryDirectory() as tmp, patch("desktop_windows.window_helper"):
+            root = Path(tmp)
+
+            def fake_run(cmd, **kwargs):
+                if cmd[-1] == "desktop":
+                    return "0 0 1800 1000"
+                pid = int(cmd[cmd.index("-p") + 1])
+                return alive.get(pid, "")
+
             def spawn(cmd, **kwargs):
-                descriptors = kwargs["pass_fds"]
-                lease = clients.enter_context(os.fdopen(os.dup(descriptors[0]), "w")) if descriptors else None
-                return cmd, lease
-            with patch("desktop_windows.subprocess.Popen", side_effect=spawn):
-                def open_client():
-                    return start_client(device, ["scrcpy"], {}, Path(tmp), None, True, (720, 1280))
-                first, second, third, fourth = (open_client() for _ in range(4))
+                self.assertNotIn("pass_fds", kwargs)
+                pid = 2000 + len(alive)
+                proc = unittest.mock.MagicMock(pid=pid)
+                return proc
+
+            with patch.object(device, "run", side_effect=fake_run), \
+                    patch("desktop_windows.subprocess.Popen", side_effect=spawn) as popen:
+                def open_client(pkg):
+                    proc, slot = start_client(device, ["scrcpy"], {}, root, None, True, (720, 1280))
+                    cmd = popen.call_args.args[0]
+                    sig = f"Mon --window-title {device.name} · {pkg}"
+                    alive[proc.pid] = sig
+                    write_state(root / f"{pkg}.json", {"pid": proc.pid, "signature": sig, "placement": slot})
+                    return cmd, proc.pid, slot
+
+                first = open_client("com.example.one")
+                second = open_client("com.example.two")
+                third = open_client("com.example.three")
+                fourth = open_client("com.example.four")
+                self.assertEqual([first[2], second[2], third[2], fourth[2]], ["left", "center", "right", None])
                 self.assertEqual(len({row[0][-2] for row in (first, second, third)}), 3)
                 self.assertEqual(fourth[0], ["scrcpy"])
-                second[1].close()
-                self.assertEqual(open_client()[0], second[0])
+                del alive[second[1]]
+                reused = open_client("com.example.five")
+                self.assertEqual(reused[2], "center")
+                self.assertEqual(reused[0], second[0])
+                self.assertFalse((root / "com.example.two.json").exists())
+
+    def test_minimize_throttler_pauses_after_debounce_and_resumes_on_visible_or_close(self):
+        from desktop_windows import MinimizeThrottler, write_state
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / "com.example.app.json"
+            guard = state.with_suffix(".lock")
+            write_state(state, {"pid": 4242, "signature": "sig", "scid": "1234abcd", "paused": False})
+            signals = []
+
+            def fake_signal(serial, scid, sig):
+                signals.append((serial, scid, sig))
+                return True
+
+            with patch("desktop_windows.signal_scrcpy_server", side_effect=fake_signal):
+                throttler = MinimizeThrottler("127.0.0.1:16521", "1234abcd", 4242, "title", guard, state, "helper",
+                                              debounce=1.0)
+                # 首次可见前收到 minimized 不应暂停
+                self.assertTrue(throttler.step("minimized", 0.0))
+                self.assertEqual(signals, [])
+                # 窗口可见后开始监听，防抖期内的最小化不暂停
+                self.assertTrue(throttler.step("visible", 1.0))
+                self.assertTrue(throttler.step("minimized", 2.0))
+                self.assertTrue(throttler.step("minimized", 2.5))
+                self.assertEqual(signals, [])
+                # 超过防抖阈值后发送 SIGSTOP 并更新状态文件
+                self.assertTrue(throttler.step("minimized", 3.1))
+                self.assertEqual(signals, [("127.0.0.1:16521", "1234abcd", "STOP")])
+                self.assertTrue(json.loads(state.read_text())["paused"])
+                # 恢复可见立即发送 SIGCONT
+                self.assertTrue(throttler.step("visible", 4.0))
+                self.assertEqual(signals[-1], ("127.0.0.1:16521", "1234abcd", "CONT"))
+                self.assertFalse(json.loads(state.read_text())["paused"])
+                # 再次最小化后直接退出，close() 必须补发 SIGCONT 防止僵尸进程
+                self.assertTrue(throttler.step("minimized", 5.0))
+                self.assertTrue(throttler.step("minimized", 6.2))
+                self.assertTrue(throttler.paused)
+                throttler.close()
+                self.assertEqual(signals[-1], ("127.0.0.1:16521", "1234abcd", "CONT"))
+
+    def test_window_audio_detach_status_and_resume_on_close(self):
+        from desktop_windows import write_state
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cfctl.sys, "platform", "darwin"), \
+                patch.object(cfctl, "devices", return_value={"recovered": (Path(tmp), 16522)}), \
+                patch.object(cfctl.Device, "ready"), \
+                patch.object(cfctl.Device, "shell", return_value="package:/system/Settings.apk"), \
+                patch("desktop_windows.shutil.which", side_effect=lambda name: "/usr/bin/" + name), \
+                patch("desktop_windows.window_helper", return_value="helper"), \
+                patch("desktop_windows.MinimizeThrottler") as throttler_cls, \
+                patch("desktop_windows.subprocess.Popen") as run:
+            run.return_value.pid = 5678
+            run.return_value.poll.return_value = None
+            run.return_value.wait.return_value = 0
+            args = cfctl.parser().parse_args(["--device", "recovered", "window", "open", "--audio",
+                                              "--no-auto-pause", "com.android.settings"])
+            with patch.object(cfctl.Device, "run", return_value="Mon --window-title recovered · com.android.settings"):
+                self.assertTrue(cfctl.execute(args)["closed"])
+            command = run.call_args.args[0]
+            self.assertNotIn("--no-audio", command)
+            self.assertFalse(any(part.startswith("--scid=") for part in command), command)
+            throttler_cls.assert_not_called()
+
+            # 模拟已暂停的窗口，验证 window status、window close 均正确唤醒与回报
+            win_dir = Path(tmp) / ".control/windows"
+            win_dir.mkdir(parents=True, exist_ok=True)
+            sig = "Mon --window-title recovered · com.android.settings"
+            write_state(win_dir / "com.android.settings.json",
+                        {"pid": 5678, "signature": sig, "placement": "left", "scid": "1234abcd", "paused": True})
+            with patch.object(cfctl.Device, "run", return_value=sig), \
+                    patch("desktop_windows.query_window_state", return_value="minimized"):
+                rows = cfctl.execute(cfctl.parser().parse_args(["--device", "recovered", "window", "status"]))
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["state"], "minimized")
+            self.assertTrue(rows[0]["paused"])
+            self.assertEqual(rows[0]["placement"], "left")
+
+            with patch.object(cfctl.Device, "run", side_effect=[sig, ""]) as dev_run, \
+                    patch("desktop_windows.signal_scrcpy_server", return_value=True) as sig_call:
+                closed = cfctl.execute(cfctl.parser().parse_args(
+                    ["--device", "recovered", "window", "close", "com.android.settings"]))
+            self.assertEqual(closed["operation"], "close")
+            sig_call.assert_called_once_with("127.0.0.1:16522", "1234abcd", "CONT")
+            self.assertEqual(dev_run.call_args_list[-1].args[0], ["helper", "5678", "close", "recovered · com.android.settings"])
+
+            # 验证 --detach 模式拉起后台托管进程并在窗口就绪后立即返回
+            (win_dir / "com.android.settings.json").unlink()
+            detached_args = cfctl.parser().parse_args(["--device", "recovered", "window", "open", "--detach",
+                                                       "--audio", "com.android.settings"])
+
+            def fake_spawn_bg(cmd, **kwargs):
+                self.assertNotIn("--detach", cmd)
+                self.assertIn("--audio", cmd)
+                self.assertTrue(kwargs.get("start_new_session"))
+                write_state(win_dir / "com.android.settings.json",
+                            {"pid": 9001, "signature": sig, "placement": "left", "scid": "2222bbbb", "paused": False})
+                proc = unittest.mock.MagicMock()
+                proc.poll.return_value = None
+                return proc
+
+            with patch("desktop_windows.subprocess.Popen", side_effect=fake_spawn_bg), \
+                    patch.object(cfctl.Device, "run", return_value=sig), \
+                    patch("desktop_windows.query_window_state", return_value="visible"):
+                detached = cfctl.execute(detached_args)
+            self.assertTrue(detached["detached"])
+            self.assertEqual(detached["pid"], 9001)
+            self.assertEqual(detached["placement"], "left")
+
+    def test_discover_scid_extracts_child_adb_scid(self):
+        from desktop_windows import discover_scid
+        sample = (
+            "  100 /usr/bin/other scid=deadbeef\n"
+            " 9001 /opt/homebrew/bin/adb -s 127.0.0.1:16523 shell CLASSPATH=/data/local/tmp/scrcpy-server.jar "
+            "app_process / com.genymobile.scrcpy.Server 5.0.1 scid=3F04ACF8 video_codec=vp8\n"
+        )
+        self.assertEqual(discover_scid(9001, runner=lambda cmd, check=False: sample), "3f04acf8")
+        self.assertIsNone(discover_scid(9999, runner=lambda cmd, check=False: sample))
+
+    def test_device_start_network_flag_checks_running_and_passes_env(self):
+        args = cfctl.parser().parse_args(["--device", "original", "device", "start", "--network"])
+        with patch.object(cfctl, "vm_running", return_value=True), \
+                patch.object(cfctl, "vm_network", return_value=False), \
+                patch.object(cfctl.Device, "run") as launch:
+            with self.assertRaisesRegex(ValueError, "离线网络"):
+                cfctl.execute(args)
+            launch.assert_not_called()
+        with patch.object(cfctl, "vm_running", return_value=False), \
+                patch.object(cfctl.Device, "run") as launch, \
+                patch.object(cfctl.Device, "ready", return_value={"boot_completed": True}):
+            cfctl.execute(args)
+            self.assertEqual(launch.call_args.kwargs["env"]["CF_PHONE_NETWORK"], "on")
+            self.assertIn("CF_PHONE_TIMEOUT", launch.call_args.kwargs["env"])
 
     def test_window_uses_selected_serial_and_package(self):
         args = cfctl.parser().parse_args(["--device", "recovered", "window", "open", "com.android.settings"])
@@ -41,6 +195,7 @@ class RoutingTests(unittest.TestCase):
                 patch.object(cfctl, "devices", return_value={"recovered": (Path(tmp),16522)}), \
                 patch.object(cfctl.Device, "shell", return_value="package:/system/Settings.apk"), \
                 patch("desktop_windows.shutil.which", side_effect=lambda name: "/usr/bin/" + name), \
+                patch("desktop_windows.window_helper", return_value="helper"), \
                 patch("desktop_windows.subprocess.Popen") as run:
             run.return_value.pid=1234
             run.return_value.poll.return_value=None
@@ -52,7 +207,6 @@ class RoutingTests(unittest.TestCase):
             self.assertIn("--flex-display", command)
             self.assertEqual(run.call_args.kwargs["env"]["ADB_SERVER_SOCKET"], "tcp:127.0.0.1:5037")
             with patch("desktop_windows.vm_headless", return_value=True), \
-                    patch("desktop_windows.window_helper", return_value="helper"), \
                     patch.object(cfctl.Device, "run", side_effect=lambda cmd, **kw: "0 0 1920 1080"
                                  if cmd[-1] == "desktop" else "scrcpy"):
                 cfctl.execute(args)

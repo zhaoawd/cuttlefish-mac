@@ -7,6 +7,7 @@ import fcntl
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
 import time
@@ -47,11 +48,48 @@ def persistent_disk(disks):
     return (qcow, "qcow2") if qcow.is_file() else (raw, "raw")
 
 
+def network_enabled():
+    raw = os.environ.get("CF_PHONE_NETWORK", "off").strip().lower()
+    if raw in ("on", "1", "true", "yes"):
+        return True
+    if raw in ("off", "0", "false", "no", ""):
+        return False
+    raise ValueError("CF_PHONE_NETWORK 须为 on 或 off")
+
+
+def instance_id(directory=None):
+    target = PHONE if directory is None else Path(directory)
+    control = target / ".control"
+    control.mkdir(mode=0o700, exist_ok=True)
+    marker = control / "instance-id"
+    if marker.is_file():
+        value = marker.read_text().strip()
+        if re.fullmatch(r"[0-9a-f]{16}", value):
+            return value
+    value = secrets.token_hex(8)
+    marker.write_text(value + "\n")
+    return value
+
+
+def phone_timeout(default):
+    raw = os.environ.get("CF_PHONE_TIMEOUT")
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError as exc:
+        raise ValueError("CF_PHONE_TIMEOUT 须为正数") from exc
+    if value <= 0:
+        raise ValueError("CF_PHONE_TIMEOUT 须为正数")
+    return value
+
+
 def start_vm(console_input, boot_log):
     disks = disk_directory(PHONE)
     display = os.environ.get("CF_PHONE_DISPLAY", "cocoa")
     if display not in ("cocoa", "none"):
         raise ValueError("CF_PHONE_DISPLAY 须为 cocoa 或 none")
+    outbound = network_enabled()
     persist, fmt = persistent_disk(disks)
     for name in ("kernel", "initrd", "userdata-overlay.qcow2", persist.name, "system.qcow2"):
         if not (disks / name).is_file():
@@ -75,6 +113,9 @@ def start_vm(console_input, boot_log):
         "-nic", f"user,model=virtio-net-pci,restrict=on,hostfwd=tcp:{SERIAL}-10.0.2.15:5555",
         "-device", "virtio-serial-pci,id=virtser,max_ports=31",
     ]
+    if outbound:
+        # 独立第二张 SLIRP 网卡保留为 eth1，由 Android EthernetNetworkFactory 自动完成 DHCP/DNS 与默认网络注册。
+        args.extend(["-nic", "user,model=virtio-net-pci,net=10.0.3.0/24,dhcpstart=10.0.3.15"])
     if display == "cocoa":
         args.extend(["-g", "720x1280"])
     for n in range(17):
@@ -108,6 +149,18 @@ def vm_headless(directory):
     return " -display none " in vm_command(directory)
 
 
+def vm_network(directory):
+    return "net=10.0.3.0/24" in vm_command(directory)
+
+
+def guest_matches_instance(directory=None):
+    if adb("shell", "getprop", "ro.serialno", check=False) != "CUTTLEFISH-DIRECT":
+        return False
+    expected = instance_id(directory)
+    actual = adb("shell", "getprop", "debug.cfctl.instance", check=False)
+    return not actual or actual == expected
+
+
 def launch_and_connect():
     fifo = PHONE / "console.in"
     if not fifo.exists():
@@ -125,7 +178,7 @@ def launch_and_connect():
                 vm = start_vm(console, output)
         with boot.open("rb") as output:
             output.seek(0, os.SEEK_END)
-            deadline = time.monotonic() + 180
+            deadline = time.monotonic() + phone_timeout(180)
             while time.monotonic() < deadline:
                 if vm is not None and vm.poll() is not None:
                     raise RuntimeError(f"QEMU 启动失败，日志见 {PHONE / 'qemu.log'}")
@@ -135,8 +188,15 @@ def launch_and_connect():
                     break
             else:
                 raise RuntimeError(f"等待 sys.boot_completed 超时，日志见 {boot}")
-        config = ["ip link set buried_eth0 up", "ip addr replace 10.0.2.15/24 dev buried_eth0",
+        inst = instance_id(PHONE)
+        config = [f"setprop debug.cfctl.instance {inst}",
+                  "ip link set buried_eth0 up", "ip addr replace 10.0.2.15/24 dev buried_eth0",
                   "ip route get 10.0.2.2 >/dev/null 2>&1 || ip rule add pref 9999 to 10.0.2.0/24 lookup main"]
+        if network_enabled():
+            # Cuttlefish 默认把 eth1 标记为受限网络；改名为 eth2 后由 EthernetNetworkFactory 自动注册为非受限默认网络并跑 DHCP/DNS。
+            config.extend([
+                "if ip link show eth1 >/dev/null 2>&1; then ip link set eth1 down; ip link set eth1 name eth2; ip link set eth2 up; fi",
+            ])
         pub = Path.home() / ".android/adbkey.pub"
         if pub.is_file():
             # 只把开发机的公钥加入本次 userdebug 来宾。
@@ -166,7 +226,7 @@ def main():
         with (PHONE / "control.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             if adb("shell", "getprop", "ro.serialno", check=False) == "CUTTLEFISH-DIRECT":
-                if not vm_running():
+                if not vm_running() or not guest_matches_instance(PHONE):
                     parser.error(f"{SERIAL} 已被其他实例使用。")
                 print(f"ADB 已连接 {SERIAL}")
                 return
@@ -178,10 +238,11 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
             if not vm_running():
                 parser.error("实例已经停止。")
-            if adb("shell", "getprop", "ro.serialno") != "CUTTLEFISH-DIRECT":
-                parser.error("当前 ADB 设备的序列号与本实例不符。")
+            if not guest_matches_instance(PHONE):
+                parser.error("当前 ADB 设备的序列号或实例标识与本实例不符。")
             adb("shell", "su", "0", "reboot", "-p", check=False)
-            for _ in range(60):
+            stop_deadline = time.monotonic() + phone_timeout(60)
+            while time.monotonic() < stop_deadline:
                 if not (PHONE / "qemu.pid").exists():
                     print("Android 已关机。")
                     return

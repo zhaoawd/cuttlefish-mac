@@ -65,18 +65,19 @@ python3 -B cfctl.py --device original screen capture result.png
 
 ### Mac 上的应用独立窗口
 
-只使用独立应用窗口时，可从关机状态执行 `python3 -B cfctl.py --device recovered device start --app-windows`。此模式保留 Android 主显示器，QEMU 在后台运行。新建的应用窗口默认使用 VP8 和本机 ADB forward。需要 Cocoa 整屏时可正常关机后使用 `device start` 启动。已有的 Cocoa 实例收到 `--app-windows` 请求时会提示切换条件。
+只使用独立应用窗口时，可从关机状态执行 `python3 -B cfctl.py --device recovered device start --app-windows`（如需让直启实例访问外网 NAT 与 DNS，可附加 `--network`）。此模式保留 Android 主显示器，QEMU 在后台运行。新建的应用窗口默认使用 VP8 和本机 ADB forward。需要 Cocoa 整屏时可正常关机后使用 `device start` 启动。已有的 Cocoa 实例收到 `--app-windows` 请求时会提示切换条件。
 
 该模式依次把前三个窗口放在主显示器的左侧、中央和右侧，关闭后释放位置。可用 `--placement left|center|right` 指定新窗口的位置。实际可见宽度取决于宿主桌面和应用纵横比；初始定位只设置坐标。第四个及后续窗口在三个位置均被占用时使用系统默认位置。
 
-在 Mac 图形会话中，先启动所选实例。以下示例的第二个应用使用已安装的仓库测试 APK。打开两个终端，各运行一次 `window open`，每条命令保持前台运行直到对应窗口关闭。
+在 Mac 图形会话中，先启动所选实例。使用 `--detach`（`-d`）可在后台托管窗口并立即返回终端（不传 `--detach` 时保持前台运行，便于自动化采集日志）；`window launcher` 默认以 `--detach` 启动独立窗口，`window status` 查看当前存活窗口、布局槽位与最小化挂起状态。
 
 ```sh
-python3 -B cfctl.py --device recovered window open com.android.settings
-python3 -B cfctl.py --device recovered window open dev.cuttlefish.cfctl.fixture
+python3 -B cfctl.py --device recovered window open --detach com.android.settings
+python3 -B cfctl.py --device recovered window open --detach --audio dev.cuttlefish.cfctl.fixture
+python3 -B cfctl.py --device recovered window status
 ```
 
-可在 `window open 包名` 后加 `--video-codec h264` 或 `--video-codec vp8` 指定新窗口的编码格式。当前测试镜像使用 Android 软件编码；在本机 scrcpy 5.0.1 上，H.264 可用 VideoToolbox 解码，VP8 使用软件解码。[运行条件与帧率](PERFORMANCE.md#2026-11-26-mac-三窗的渲染编码和等待)
+可在 `window open 包名` 后加 `--video-codec h264` 或 `--video-codec vp8` 指定新窗口的编码格式，加 `--audio` 启用该窗口音频转发。独立窗口默认开启最小化自动节流（窗口最小化超过 1 秒后挂起对应来宾 `scrcpy-server` 编码进程，恢复显示、聚焦或关闭时自动唤醒；需要原始基准对照时可加 `--no-auto-pause` 关闭）。当前测试镜像使用 Android 软件编码；在本机 scrcpy 5.0.1 上，H.264 可用 VideoToolbox 解码，VP8 使用软件解码。[运行条件与帧率](PERFORMANCE.md#2026-11-26-mac-三窗的渲染编码和等待)
 
 此入口使用 scrcpy 的新虚拟显示器和随窗口调整分辨率功能。包名须已安装且有可启动的 Activity；可从 `app list` 查看已安装的软件包。`window list` 仅列出有启动 Activity 的包。再次 `window open` 会聚焦已有窗口；`window close 包名` 关闭指定窗口。首次聚焦或关闭时使用 Xcode 命令行工具编译本地窗口助手。焦点切换可能需要授予 macOS 辅助功能权限。新窗口可指定 `--size 720x1280 --dpi 320`。可选的 `--max-fps 35` 设置捕获帧率上限，对已经打开的窗口需关闭后重新打开才生效。每个窗口有独立显示目标，默认关闭音频转发。独立窗口与 Cocoa 整屏共用同一 Android 实例。该命令仅在本地 CLI 提供。
 

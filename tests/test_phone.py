@@ -29,6 +29,44 @@ class PhoneDisplayTests(unittest.TestCase):
                     args = popen.call_args.args[0]
                     self.assertEqual(args[args.index("-display") + 1], expected)
 
+    def test_network_toggle_controls_slirp_restrict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for filename in ("kernel", "initrd", "userdata-overlay.qcow2", "persistent.raw", "system.qcow2"):
+                (directory / filename).touch()
+            with patch.object(phone, "PHONE", directory), patch("phone.subprocess.Popen") as popen:
+                with patch.dict(os.environ, {"CF_PHONE_NETWORK": "off"}):
+                    phone.start_vm(None, None)
+                    args = popen.call_args.args[0]
+                    nics = [args[i + 1] for i, v in enumerate(args) if v == "-nic"]
+                    self.assertEqual(len(nics), 1)
+                    self.assertIn("restrict=on", nics[0])
+                with patch.dict(os.environ, {"CF_PHONE_NETWORK": "on"}):
+                    phone.start_vm(None, None)
+                    args = popen.call_args.args[0]
+                    nics = [args[i + 1] for i, v in enumerate(args) if v == "-nic"]
+                    self.assertEqual(len(nics), 2)
+                    self.assertIn("restrict=on", nics[0])
+                    self.assertIn("net=10.0.3.0/24", nics[1])
+                with patch.dict(os.environ, {"CF_PHONE_NETWORK": "invalid"}):
+                    with self.assertRaisesRegex(ValueError, "CF_PHONE_NETWORK"):
+                        phone.start_vm(None, None)
+
+    def test_instance_id_persists_and_guards_guest_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            first = phone.instance_id(directory)
+            self.assertEqual(len(first), 16)
+            self.assertEqual(phone.instance_id(directory), first)
+            with patch("phone.adb", side_effect=["CUTTLEFISH-DIRECT", first]):
+                self.assertTrue(phone.guest_matches_instance(directory))
+            with patch("phone.adb", side_effect=["CUTTLEFISH-DIRECT", ""]):
+                self.assertTrue(phone.guest_matches_instance(directory))
+            with patch("phone.adb", side_effect=["CUTTLEFISH-DIRECT", "0" * 16]):
+                self.assertFalse(phone.guest_matches_instance(directory))
+            with patch("phone.adb", return_value="OTHER-DEVICE"):
+                self.assertFalse(phone.guest_matches_instance(directory))
+
 
 @unittest.skipUnless(os.environ.get("CF_TEST_PHONE") and os.environ.get("GUEST_ZIP"),
                      "需要 macOS 图形会话、已同步的 AOSP 和设备 ZIP")
