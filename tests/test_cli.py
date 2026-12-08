@@ -213,6 +213,63 @@ class RoutingTests(unittest.TestCase):
             self.assertTrue(second["already_running"])
             self.assertEqual(mb_popen.call_count, 1)
 
+    def test_device_ready_recovers_offline_adb_and_dead_daemon(self):
+        device = cfctl.Device("original", 5)
+        states = [
+            {"owns_port": True, "adb": "failed to connect to '127.0.0.1:5037': Connection refused", "boot_completed": False},
+            {"owns_port": True, "adb": "offline", "boot_completed": False},
+            {"owns_port": True, "adb": "device", "boot_completed": True},
+        ]
+        commands = []
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            return ""
+
+        with patch.object(device, "status", side_effect=states), \
+                patch.object(device, "run", side_effect=fake_run), \
+                patch("cfctl.time.sleep"):
+            result = device.ready(wait=True)
+        self.assertTrue(result["boot_completed"])
+        self.assertIn(["adb", "start-server"], commands)
+        self.assertIn([*cfctl.LOCAL_ADB, "disconnect", device.serial], commands)
+        self.assertEqual(commands.count([*cfctl.LOCAL_ADB, "connect", device.serial]), 2)
+
+    def test_window_auto_reconnect_recovers_unexpected_exit_and_stops_on_clean_close(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cfctl.sys, "platform", "darwin"), \
+                patch.object(cfctl, "devices", return_value={"recovered": (Path(tmp), 16522)}), \
+                patch.object(cfctl.Device, "ready", return_value={"boot_completed": True}), \
+                patch.object(cfctl.Device, "shell", return_value="package:/system/Settings.apk"), \
+                patch("desktop_windows.shutil.which", side_effect=lambda name: "/usr/bin/" + name), \
+                patch("desktop_windows.window_helper", return_value="helper"), \
+                patch("desktop_windows.vm_headless", return_value=True), \
+                patch("desktop_windows.vm_running", return_value=True), \
+                patch("desktop_windows.time.sleep"):
+            first_proc = unittest.mock.MagicMock(pid=4001)
+            first_proc.poll.return_value = None
+            first_proc.wait.return_value = 1  # unexpected ADB drop
+            second_proc = unittest.mock.MagicMock(pid=4002)
+            second_proc.poll.return_value = None
+            second_proc.wait.return_value = 0  # user closed window cleanly
+            sig = "Mon --window-title recovered · com.android.settings"
+
+            def fake_run(cmd, **kwargs):
+                if cmd[-1] == "desktop":
+                    return "0 0 1920 1080"
+                return sig
+
+            args = cfctl.parser().parse_args(["--device", "recovered", "window", "open",
+                                              "--auto-reconnect", "--no-auto-pause", "com.android.settings"])
+            with patch.object(cfctl.Device, "run", side_effect=fake_run), \
+                    patch("desktop_windows.subprocess.Popen", side_effect=[first_proc, second_proc]) as popen:
+                res = cfctl.execute(args)
+            self.assertTrue(res["closed"])
+            self.assertEqual(res["reconnects"], 1)
+            self.assertEqual(popen.call_count, 2)
+            # 两次均保留在 left 槽位 (--window-x=0)
+            self.assertIn("--window-x=0", popen.call_args_list[0].args[0])
+            self.assertIn("--window-x=0", popen.call_args_list[1].args[0])
+
     def test_device_start_network_flag_checks_running_and_passes_env(self):
         args = cfctl.parser().parse_args(["--device", "original", "device", "start", "--network"])
         with patch.object(cfctl, "vm_running", return_value=True), \

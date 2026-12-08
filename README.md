@@ -81,7 +81,7 @@ python3 -B cfctl.py --device recovered window status
 
 `window menubar --detach` 会在 macOS 顶部菜单栏常驻轻量图标：可直接启停 Android（支持 `--network` 外网模式）、点选已装应用开独立窗口、查看已打开窗口的运行/最小化挂起状态与音频开关；在任意 Android 窗口聚焦时按全局快捷键 **`⌃⌥I`（Ctrl+Option+I）** 或执行 `window paste 包名`，即可弹出系统原生输入法框，输入中文或 Emoji 后经由 `scrcpy` 剪贴板秒速粘贴到当前 Android 输入框（兼容 WebView 与自绘控件，粘贴后自动恢复 Mac 原剪贴板，无需安装 `text.apk`）。
 
-可在 `window open 包名` 后加 `--video-codec h264` 或 `--video-codec vp8` 指定新窗口的编码格式，加 `--audio` 启用该窗口音频转发。独立窗口默认开启最小化自动节流（窗口最小化超过 1 秒后挂起对应来宾 `scrcpy-server` 编码进程，恢复显示、聚焦或关闭时自动唤醒；需要原始基准对照时可加 `--no-auto-pause` 关闭）。当前测试镜像使用 Android 软件编码；在本机 scrcpy 5.0.1 上，H.264 可用 VideoToolbox 解码，VP8 使用软件解码。[运行条件与帧率](PERFORMANCE.md#2026-11-26-mac-三窗的渲染编码和等待)
+可在 `window open 包名` 后加 `--video-codec h264` 或 `--video-codec vp8` 指定新窗口的编码格式，加 `--audio` 启用该窗口音频转发。独立窗口默认开启最小化自动节流（窗口最小化超过 1 秒后挂起对应来宾 `scrcpy-server` 编码进程，恢复显示、聚焦或关闭时自动唤醒；需要原始基准对照时可加 `--no-auto-pause` 关闭）。`--detach` 模式同时默认开启断线自动重连（休眠唤醒或 `adb` 服务中断后自动重启 ADB、重连设备并在原槽位恢复窗口，可用 `--no-auto-reconnect` 关闭）；常驻菜单栏 `window menubar` 也会监听 macOS `NSWorkspaceDidWakeNotification` 在唤醒后自动触发设备重连。当前测试镜像使用 Android 软件编码；在本机 scrcpy 5.0.1 上，H.264 可用 VideoToolbox 解码，VP8 使用软件解码。[运行条件与帧率](PERFORMANCE.md#2026-11-26-mac-三窗的渲染编码和等待)
 
 此入口使用 scrcpy 的新虚拟显示器和随窗口调整分辨率功能。包名须已安装且有可启动的 Activity；可从 `app list` 查看已安装的软件包。`window list` 仅列出有启动 Activity 的包。再次 `window open` 会聚焦已有窗口；`window close 包名` 关闭指定窗口。首次聚焦或关闭时使用 Xcode 命令行工具编译本地窗口助手。焦点切换可能需要授予 macOS 辅助功能权限。新窗口可指定 `--size 720x1280 --dpi 320`。可选的 `--max-fps 35` 设置捕获帧率上限，对已经打开的窗口需关闭后重新打开才生效。每个窗口有独立显示目标，默认关闭音频转发。独立窗口与 Cocoa 整屏共用同一 Android 实例。该命令仅在本地 CLI 提供。
 

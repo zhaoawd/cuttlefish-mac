@@ -104,6 +104,10 @@ class Device:
                 raise RuntimeError(f"{self.name} 未就绪：{state}")
             if state["owns_port"] and state["adb"] != "device":
                 try:
+                    if "Connection refused" in state["adb"] or "cannot connect to daemon" in state["adb"]:
+                        self.run(["adb", "start-server"], check=False, limit=5)
+                    elif state["adb"] in ("offline", "timeout"):
+                        self.run([*LOCAL_ADB, "disconnect", self.serial], check=False, limit=2)
                     self.run([*LOCAL_ADB, "connect", self.serial], check=False, limit=2)
                 except subprocess.TimeoutExpired:
                     pass
@@ -643,6 +647,8 @@ def parser(add_help=True):
     window["open"].add_argument("--placement", choices=("left", "center", "right"), help="新窗口在主显示器的初始位置")
     window["open"].add_argument("--audio", action="store_true", help="启用独立窗口的音频转发")
     window["open"].add_argument("--no-auto-pause", action="store_true", help="禁用窗口最小化时的来宾编码自动挂起")
+    window["open"].add_argument("--auto-reconnect", action="store_true", help="ADB 断连或休眠唤醒后自动重连窗口（--detach 默认开启）")
+    window["open"].add_argument("--no-auto-reconnect", action="store_true", help="禁用后台窗口断线自动重连")
     window["open"].add_argument("--print-fps", action="store_true", help="输出 scrcpy 的呈现帧率")
     window["open"].add_argument("--verbose", action="store_true")
     return cli

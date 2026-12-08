@@ -136,6 +136,10 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
     [self updateStatusButton];
     [self rebuildMenu];
     [self registerGlobalHotKey];
+    [[[NSWorkspace sharedWorkspace] notificationCenter] addObserver:self
+                                                           selector:@selector(hostDidWake:)
+                                                               name:NSWorkspaceDidWakeNotification
+                                                             object:nil];
     [self refreshState];
     _pollTimer = [NSTimer scheduledTimerWithTimeInterval:8.0
                                                   target:self
@@ -206,6 +210,18 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
     }
     button.toolTip = [NSString stringWithFormat:@"Cuttlefish (%@) · %@ · 快捷中文输入 ⌃⌥I",
                       gDeviceName, self.deviceOnline ? @"在线" : @"已关机"];
+}
+
+- (void)hostDidWake:(NSNotification *)note {
+    (void)note;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)), self.workerQueue, ^{
+        if (self.deviceRunning) {
+            [self runCfctlJSON:@[@"device", @"wait"] timeout:25];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshState];
+        });
+    });
 }
 
 - (void)refreshState {

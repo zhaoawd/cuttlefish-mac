@@ -14,12 +14,14 @@ import threading
 import time
 
 from instance_store import LOCAL, lock
-from phone import vm_headless
+from phone import vm_headless, vm_running
 
 PACKAGE = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*"
 PLACEMENTS = {"left": 0, "center": 0.5, "right": 1}
 MINIMIZE_DEBOUNCE_SECONDS = 1.0
 MINIMIZE_POLL_SECONDS = 0.4
+MAX_RECONNECT_ATTEMPTS = 5
+STABLE_SESSION_SECONDS = 15.0
 
 
 def discover_scid(scrcpy_pid, runner=None):
@@ -425,6 +427,10 @@ def spawn_detached_window(d, args, directory, state, title):
         cmd.append("--audio")
     if getattr(args, "no_auto_pause", False):
         cmd.append("--no-auto-pause")
+    if getattr(args, "no_auto_reconnect", False):
+        cmd.append("--no-auto-reconnect")
+    else:
+        cmd.append("--auto-reconnect")
     if getattr(args, "print_fps", False):
         cmd.append("--print-fps")
     if getattr(args, "verbose", False):
@@ -467,6 +473,7 @@ def window_command(d, args):
                 "scid": record.get("scid"),
                 "state": query_window_state(helper, record["pid"], title),
                 "paused": bool(record.get("paused", False)),
+                "reconnects": int(record.get("reconnects", 0)),
                 "log": str(directory / (package + ".log")) if (directory / (package + ".log")).is_file() else None,
             })
         return rows
@@ -505,6 +512,7 @@ def window_command(d, args):
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     state = directory / (args.package + ".json")
     guard = state.with_suffix(".lock")
+    closing = state.with_suffix(".closing")
     slots_lock = directory / "_slots.lock"
     title = f"{d.name} · {args.package}"
     if args.action == "paste":
@@ -536,6 +544,7 @@ def window_command(d, args):
         return spawn_detached_window(d, args, directory, state, title)
 
     throttler = None
+    auto_reconnect = bool(getattr(args, "auto_reconnect", False)) and not getattr(args, "no_auto_reconnect", False)
     with lock(guard, deadline=d.deadline):
         record = live_record(d, state, title)
         if record is not None:
@@ -543,10 +552,14 @@ def window_command(d, args):
                 signal_scrcpy_server(d.serial, record["scid"], "CONT")
             # AppKit 以 PID 定位对应的 scrcpy 应用；每个进程管理一个独立窗口。
             operation = "close" if args.action == "close" else "focus"
+            if operation == "close":
+                closing.touch()
             d.run([window_helper(), str(record["pid"]), operation, title])
             return {"device": d.name, "package": args.package, "operation": operation, "pid": int(record["pid"])}
         if args.action == "close":
+            closing.unlink(missing_ok=True)
             return {"device": d.name, "package": args.package, "closed": True}
+        closing.unlink(missing_ok=True)
         d.ready()
         if not d.shell("pm", "path", args.package).startswith("package:"):
             raise ValueError(f"未安装 {args.package}")
@@ -576,38 +589,84 @@ def window_command(d, args):
             cmd.append("--print-fps")
         if args.verbose:
             cmd.append("--verbosity=verbose")
-        with lock(slots_lock, deadline=d.deadline):
-            occupied = {rec.get("placement") for rec in live_windows(d, directory).values() if rec.get("placement")}
-            process, slot = start_client(d, cmd, env, directory, getattr(args, "placement", None),
-                                         headless, tuple(map(int, size.groups())), occupied=occupied)
-            try:
-                signature = d.run(["ps", "-ww", "-p", str(process.pid), "-o", "lstart=,command="], check=False)
-                if not signature or process.poll() is not None:
-                    raise RuntimeError("scrcpy 启动失败")
-                scid = discover_scid(process.pid, runner=d.run)
-                write_state(state, {"pid": process.pid, "signature": signature, "placement": slot,
-                                    "scid": scid, "paused": False})
-            except BaseException:
-                if process.poll() is None:
-                    process.terminate()
-                process.wait()
-                raise
-        if not getattr(args, "no_auto_pause", False):
-            try:
-                helper = window_helper()
-            except (OSError, subprocess.SubprocessError):
-                helper = None
-            if helper is not None:
-                throttler = MinimizeThrottler(d.serial, scid, process.pid, title, guard, state, helper)
-                throttler.start()
+        requested_placement = getattr(args, "placement", None)
+        video_size = tuple(map(int, size.groups()))
+
+        def spawn_once(device_ctx, preferred_slot, reconnect_count):
+            with lock(slots_lock, deadline=device_ctx.deadline):
+                occupied = {rec.get("placement") for pkg_name, rec in live_windows(device_ctx, directory).items()
+                            if pkg_name != args.package and rec.get("placement")}
+                proc, chosen_slot = start_client(device_ctx, cmd, env, directory, preferred_slot,
+                                                 headless, video_size, occupied=occupied)
+                try:
+                    signature = device_ctx.run(["ps", "-ww", "-p", str(proc.pid), "-o", "lstart=,command="], check=False)
+                    if not signature or proc.poll() is not None:
+                        raise RuntimeError("scrcpy 启动失败")
+                    scid = discover_scid(proc.pid, runner=device_ctx.run)
+                    write_state(state, {"pid": proc.pid, "signature": signature, "placement": chosen_slot,
+                                        "scid": scid, "paused": False, "reconnects": reconnect_count})
+                except BaseException:
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.wait()
+                    raise
+            local_throttler = None
+            if not getattr(args, "no_auto_pause", False):
+                try:
+                    helper = window_helper()
+                except (OSError, subprocess.SubprocessError):
+                    helper = None
+                if helper is not None:
+                    local_throttler = MinimizeThrottler(device_ctx.serial, scid, proc.pid, title, guard, state, helper)
+                    local_throttler.start()
+            return proc, chosen_slot, local_throttler
+
+        process, slot, throttler = spawn_once(d, requested_placement, 0)
+    reconnect_total = 0
+    consecutive_failures = 0
     try:
-        result = process.wait()
-        if result:
-            raise RuntimeError(f"scrcpy 退出码 {result}")
+        while True:
+            started_at = time.monotonic()
+            result = process.wait()
+            if throttler is not None:
+                throttler.close()
+                throttler = None
+            if result == 0 or closing.exists() or not auto_reconnect:
+                if result and not closing.exists():
+                    raise RuntimeError(f"scrcpy 退出码 {result}")
+                break
+            if time.monotonic() - started_at >= STABLE_SESSION_SECONDS:
+                consecutive_failures = 0
+            consecutive_failures += 1
+            if consecutive_failures > MAX_RECONNECT_ATTEMPTS:
+                raise RuntimeError(f"scrcpy 连续异常退出 {consecutive_failures} 次（最后退出码 {result}）")
+            if not d.cvd and not vm_running(d.directory):
+                break
+            backoff = min(1.0 * (2 ** (consecutive_failures - 1)), 4.0)
+            print(f"[cfctl] 窗口 {args.package} 异常断开（退出码 {result}），{backoff:.0f}s 后尝试第 "
+                  f"{consecutive_failures}/{MAX_RECONNECT_ATTEMPTS} 次自动重连…", file=sys.stderr, flush=True)
+            time.sleep(backoff)
+            if closing.exists() or (not d.cvd and not vm_running(d.directory)):
+                break
+            from cfctl import Device
+            recovery = Device(d.name, 25)
+            try:
+                recovery.ready(wait=True)
+            except (OSError, RuntimeError, TimeoutError, subprocess.SubprocessError):
+                continue
+            reconnect_total += 1
+            try:
+                with lock(guard, deadline=recovery.deadline):
+                    if closing.exists():
+                        break
+                    process, slot, throttler = spawn_once(recovery, slot or requested_placement, reconnect_total)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                continue
     finally:
         if throttler is not None:
             throttler.close()
+        closing.unlink(missing_ok=True)
         with lock(guard, deadline=time.monotonic() + 5):
             if state.exists() and json.loads(state.read_text()).get("pid") == process.pid:
                 state.unlink()
-    return {"device": d.name, "package": args.package, "closed": True}
+    return {"device": d.name, "package": args.package, "closed": True, "reconnects": reconnect_total}
