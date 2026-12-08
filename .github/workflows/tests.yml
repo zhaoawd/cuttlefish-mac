@@ -20,6 +20,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           xcrun clang -Wall -fobjc-arc -framework AppKit -framework ApplicationServices mac/windowctl.m -o /tmp/windowctl
+          xcrun clang -Wall -fobjc-arc -framework AppKit -framework ApplicationServices -framework Carbon mac/menubar.m -o /tmp/menubar
           xcrun clang -Wall -fobjc-arc -framework AppKit -framework ApplicationServices tests/mac_window_action.m -o /tmp/window-action
           xcrun clang -Wall -fobjc-arc -framework AppKit -framework ApplicationServices tests/cocoa_window.m -o /tmp/cocoa-window
           xcrun clang -Wall -framework CoreServices tests/cocoa_quit.c -o /tmp/cocoa-quit

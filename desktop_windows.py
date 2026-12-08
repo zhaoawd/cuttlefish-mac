@@ -129,6 +129,82 @@ def window_helper():
     return binary
 
 
+def menubar_helper():
+    source = Path(__file__).resolve().parent / "mac/menubar.m"
+    name = "menubar-" + hashlib.sha256(source.read_bytes()).hexdigest()[:16]
+    binary = LOCAL / "tools" / name
+    if not binary.is_file():
+        binary.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
+            compiled = Path(tmp) / name
+            subprocess.run(["xcrun", "clang", "-fobjc-arc", "-framework", "AppKit", "-framework",
+                            "ApplicationServices", "-framework", "Carbon", source, "-o", compiled],
+                           check=True, timeout=30)
+            os.replace(compiled, binary)
+    return binary
+
+
+def paste_window(device, pid, title, text=None):
+    helper = window_helper()
+    if text is None:
+        prompted = subprocess.run([helper, "input"], capture_output=True, check=True).stdout
+        if not prompted:
+            return {"submitted": False}
+        text = json.loads(prompted)["text"]
+        if not text:
+            return {"submitted": False}
+    proc = subprocess.run([helper, str(pid), "paste", title], input=text.encode(),
+                          capture_output=True, check=True)
+    result = json.loads(proc.stdout.decode())
+    return {"submitted": True, "pasted": result["pasted"], "copied": result["copied"]}
+
+
+def launch_menubar(device, detach=False):
+    directory = device.directory / ".control/windows"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    state = directory / "_menubar.json"
+    guard = directory / "_menubar.lock"
+    helper = menubar_helper()
+    cfctl_path = str(Path(__file__).with_name("cfctl.py"))
+    with lock(guard, deadline=device.deadline):
+        if state.is_file():
+            try:
+                record = json.loads(state.read_text())
+            except (OSError, ValueError):
+                record = None
+            if record:
+                pid = str(record.get("pid", ""))
+                sig = device.run(["ps", "-ww", "-p", pid, "-o", "lstart=,command="], check=False) if pid.isdecimal() else ""
+                if sig and sig == record.get("signature"):
+                    return {"device": device.name, "pid": int(pid), "running": True, "already_running": True}
+            state.unlink(missing_ok=True)
+        cmd = [str(helper), sys.executable, cfctl_path, device.name]
+        if detach:
+            log_path = directory / "_menubar.log"
+            with log_path.open("w") as log:
+                process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                           start_new_session=True)
+            time.sleep(0.25)
+            sig = device.run(["ps", "-ww", "-p", str(process.pid), "-o", "lstart=,command="], check=False)
+            if not sig or process.poll() is not None:
+                raise RuntimeError(f"菜单栏启动失败，详见 {log_path}")
+            write_state(state, {"pid": process.pid, "signature": sig})
+            return {"device": device.name, "pid": process.pid, "running": True, "detached": True, "log": str(log_path)}
+        process = subprocess.Popen(cmd)
+        sig = device.run(["ps", "-ww", "-p", str(process.pid), "-o", "lstart=,command="], check=False)
+        if sig:
+            write_state(state, {"pid": process.pid, "signature": sig})
+    try:
+        rc = process.wait()
+        if rc:
+            raise RuntimeError(f"菜单栏退出码 {rc}")
+    finally:
+        with lock(guard, deadline=time.monotonic() + 5):
+            if state.exists() and json.loads(state.read_text()).get("pid") == process.pid:
+                state.unlink()
+    return {"device": device.name, "closed": True}
+
+
 def query_window_state(helper, pid, title):
     try:
         proc = subprocess.run([helper, str(pid), "state", title], capture_output=True, text=True, timeout=5)
@@ -374,6 +450,8 @@ def window_command(d, args):
     if sys.platform != "darwin":
         raise ValueError("独立窗口需要 macOS 图形会话")
     directory = d.directory / ".control/windows"
+    if args.action == "menubar":
+        return launch_menubar(d, detach=getattr(args, "detach", False))
     if args.action == "status":
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         helper = window_helper()
@@ -429,6 +507,15 @@ def window_command(d, args):
     guard = state.with_suffix(".lock")
     slots_lock = directory / "_slots.lock"
     title = f"{d.name} · {args.package}"
+    if args.action == "paste":
+        with lock(guard, deadline=d.deadline):
+            record = live_record(d, state, title)
+            if record is None:
+                raise ValueError("请先打开指定包的应用窗口")
+            if record.get("paused") and record.get("scid"):
+                signal_scrcpy_server(d.serial, record["scid"], "CONT")
+            pid = int(record["pid"])
+        return paste_window(d, pid, title, text=getattr(args, "text", None))
     if args.action == "edit":
         with lock(guard, deadline=d.deadline):
             record = live_record(d, state, title)

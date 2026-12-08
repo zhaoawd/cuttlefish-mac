@@ -64,27 +64,121 @@ static int chooseApp(int argc, char **argv) {
     return 0;
 }
 
-static int editText(void) {
+static int promptText(NSString *heading, NSString *placeholder, NSString *original, NSString *submitLabel) {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp finishLaunching];
-    NSData *bytes = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
-    NSString *original = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
-    if (!original) return 2;
     NSAlert *alert = [NSAlert new];
-    alert.messageText = @"编辑 Android 输入框";
-    [alert addButtonWithTitle:@"提交"];
+    alert.messageText = heading;
+    [alert addButtonWithTitle:submitLabel];
     [alert addButtonWithTitle:@"取消"];
-    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0,0,360,28)];
-    field.stringValue = original;
+    NSTextField *field = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 380, 28)];
+    field.stringValue = original ?: @"";
+    if (placeholder.length > 0) field.placeholderString = placeholder;
     alert.accessoryView = field;
-    alert.window.title = alert.messageText;
+    alert.window.title = heading;
     [alert.window setInitialFirstResponder:field];
     [NSApp activateIgnoringOtherApps:YES];
     if ([alert runModal] != NSAlertFirstButtonReturn) return 0;
-    NSData *answer = [NSJSONSerialization dataWithJSONObject:@{@"text":field.stringValue}
+    NSData *answer = [NSJSONSerialization dataWithJSONObject:@{@"text": field.stringValue}
         options:0 error:nil];
     [NSFileHandle.fileHandleWithStandardOutput writeData:answer];
+    return 0;
+}
+
+static int editText(void) {
+    NSData *bytes = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
+    NSString *original = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+    if (!original) return 2;
+    return promptText(@"编辑 Android 输入框", nil, original, @"提交");
+}
+
+static int inputText(void) {
+    return promptText(@"发送中文 / 文本到 Android", @"支持系统拼音、Emoji，按 Enter 立即粘贴", @"", @"粘贴发送");
+}
+
+static BOOL focusWindow(NSRunningApplication *app, pid_t pid, const char *title) {
+    [app activateWithOptions:0];
+    if (AXIsProcessTrusted()) {
+        AXUIElementRef element = AXUIElementCreateApplication(pid);
+        CFTypeRef windows = NULL;
+        if (AXUIElementCopyAttributeValue(element, kAXWindowsAttribute, &windows) == kAXErrorSuccess) {
+            for (id item in (__bridge NSArray *)windows) {
+                AXUIElementRef w = (__bridge AXUIElementRef)item;
+                CFTypeRef value = NULL;
+                if (AXUIElementCopyAttributeValue(w, kAXTitleAttribute, &value) != kAXErrorSuccess) continue;
+                BOOL match = [(__bridge NSString *)value isEqualToString:@(title)];
+                CFRelease(value);
+                if (!match) continue;
+                AXUIElementSetAttributeValue(w, kAXMinimizedAttribute, kCFBooleanFalse);
+                AXUIElementSetAttributeValue(element, kAXFrontmostAttribute, kCFBooleanTrue);
+                AXUIElementPerformAction(w, kAXRaiseAction);
+                break;
+            }
+            CFRelease(windows);
+        }
+        CFRelease(element);
+    }
+    for (int i = 0; i < 30; ++i) {
+        if ([NSWorkspace sharedWorkspace].frontmostApplication.processIdentifier == pid) return YES;
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+    }
+    return NO;
+}
+
+static int pasteText(NSRunningApplication *app, pid_t pid, const char *title) {
+    NSData *bytes = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
+    NSString *text = [[NSString alloc] initWithData:bytes encoding:NSUTF8StringEncoding];
+    if (!text) return 2;
+    if (text.length == 0) {
+        puts("{\"pasted\":false,\"copied\":false}");
+        return 0;
+    }
+    if (!focusWindow(app, pid, title)) {
+        fprintf(stderr, "目标窗口未获得焦点，请检查 macOS 辅助功能权限\n");
+        return 1;
+    }
+    NSPasteboard *pb = [NSPasteboard generalPasteboard];
+    NSString *previous = [pb stringForType:NSPasteboardTypeString];
+    [pb clearContents];
+    [pb setString:text forType:NSPasteboardTypeString];
+    NSInteger markedCount = pb.changeCount;
+    BOOL pasted = NO;
+    if (AXIsProcessTrusted()) {
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
+        CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
+        // SDL2/scrcpy 在 macOS 下按左 Command (kVK_Command=55 + NX_DEVICELCMDKEYMASK=0x8) 识别 MOD=lsuper。
+        CGEventFlags lcmdFlags = kCGEventFlagMaskCommand | (CGEventFlags)0x00000008;
+        CGEventRef cmdDown = CGEventCreateKeyboardEvent(source, (CGKeyCode)55, true);
+        CGEventRef keyDown = CGEventCreateKeyboardEvent(source, (CGKeyCode)9, true);
+        CGEventRef keyUp = CGEventCreateKeyboardEvent(source, (CGKeyCode)9, false);
+        CGEventRef cmdUp = CGEventCreateKeyboardEvent(source, (CGKeyCode)55, false);
+        if (cmdDown && keyDown && keyUp && cmdUp) {
+            CGEventSetFlags(cmdDown, lcmdFlags);
+            CGEventSetFlags(keyDown, lcmdFlags);
+            CGEventSetFlags(keyUp, lcmdFlags);
+            CGEventSetFlags(cmdUp, 0);
+            CGEventPost(kCGHIDEventTap, cmdDown);
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            CGEventPost(kCGHIDEventTap, keyDown);
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            CGEventPost(kCGHIDEventTap, keyUp);
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+            CGEventPost(kCGHIDEventTap, cmdUp);
+            pasted = YES;
+        }
+        if (cmdDown) CFRelease(cmdDown);
+        if (keyDown) CFRelease(keyDown);
+        if (keyUp) CFRelease(keyUp);
+        if (cmdUp) CFRelease(cmdUp);
+        if (source) CFRelease(source);
+        [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.30]];
+        if (pasted && pb.changeCount == markedCount) {
+            [pb clearContents];
+            if (previous) [pb setString:previous forType:NSPasteboardTypeString];
+        }
+    }
+    printf("{\"pasted\":%s,\"copied\":true}\n", pasted ? "true" : "false");
     return 0;
 }
 
@@ -135,6 +229,7 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (argc == 2 && !strcmp(argv[1],"edit")) return editText();
+        if (argc == 2 && !strcmp(argv[1],"input")) return inputText();
         if (argc > 1 && !strcmp(argv[1],"choose")) return chooseApp(argc,argv);
         if (argc != 4) return 2;
         char *end;
@@ -166,32 +261,9 @@ int main(int argc, char **argv) {
         }
         if (!app) return 1;
         if (!strcmp(argv[2],"close")) return [app terminate] ? 0 : 1;
+        if (!strcmp(argv[2],"paste")) return pasteText(app, (pid_t)pid, argv[3]);
         if (strcmp(argv[2],"focus")) return 2;
-        [app activateWithOptions:0];
-        if (AXIsProcessTrusted()) {
-            AXUIElementRef element = AXUIElementCreateApplication((pid_t)pid);
-            CFTypeRef windows = NULL;
-            if (AXUIElementCopyAttributeValue(element,kAXWindowsAttribute,&windows)==kAXErrorSuccess) {
-                for (id item in (__bridge NSArray *)windows) {
-                    AXUIElementRef w = (__bridge AXUIElementRef)item;
-                    CFTypeRef value = NULL;
-                    if (AXUIElementCopyAttributeValue(w,kAXTitleAttribute,&value)!=kAXErrorSuccess) continue;
-                    BOOL match = [(__bridge NSString *)value isEqualToString:@(argv[3])];
-                    CFRelease(value);
-                    if (!match) continue;
-                    AXUIElementSetAttributeValue(w,kAXMinimizedAttribute,kCFBooleanFalse);
-                    AXUIElementSetAttributeValue(element,kAXFrontmostAttribute,kCFBooleanTrue);
-                    AXUIElementPerformAction(w,kAXRaiseAction);
-                    break;
-                }
-                CFRelease(windows);
-            }
-            CFRelease(element);
-        }
-        for (int i=0; i<30; ++i) {
-            if ([NSWorkspace sharedWorkspace].frontmostApplication.processIdentifier == pid) return 0;
-            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
-        }
+        if (focusWindow(app, (pid_t)pid, argv[3])) return 0;
         fprintf(stderr,"目标窗口未获得焦点，请检查 macOS 辅助功能权限\n");
         return 1;
     }

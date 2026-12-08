@@ -173,6 +173,46 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(discover_scid(9001, runner=lambda cmd, check=False: sample), "3f04acf8")
         self.assertIsNone(discover_scid(9999, runner=lambda cmd, check=False: sample))
 
+    def test_window_paste_resumes_paused_server_and_menubar_reuses_single_instance(self):
+        from desktop_windows import write_state
+        with tempfile.TemporaryDirectory() as tmp, patch.object(cfctl.sys, "platform", "darwin"), \
+                patch.object(cfctl, "devices", return_value={"recovered": (Path(tmp), 16522)}), \
+                patch("desktop_windows.window_helper", return_value="helper"), \
+                patch("desktop_windows.menubar_helper", return_value="menubar-bin"):
+            win_dir = Path(tmp) / ".control/windows"
+            win_dir.mkdir(parents=True, exist_ok=True)
+            sig = "Mon --window-title recovered · com.android.settings"
+            write_state(win_dir / "com.android.settings.json",
+                        {"pid": 6123, "signature": sig, "placement": "left", "scid": "abcd1234", "paused": True})
+
+            fake_proc = unittest.mock.MagicMock(stdout=b'{"pasted":true,"copied":true}\n')
+            with patch.object(cfctl.Device, "run", return_value=sig), \
+                    patch("desktop_windows.signal_scrcpy_server", return_value=True) as sig_call, \
+                    patch("desktop_windows.subprocess.run", return_value=fake_proc) as sub_run:
+                res = cfctl.execute(cfctl.parser().parse_args(
+                    ["--device", "recovered", "window", "paste", "--text", "你好🙂", "com.android.settings"]))
+            self.assertEqual(res, {"submitted": True, "pasted": True, "copied": True})
+            sig_call.assert_called_once_with("127.0.0.1:16522", "abcd1234", "CONT")
+            self.assertEqual(sub_run.call_args.args[0],
+                             ["helper", "6123", "paste", "recovered · com.android.settings"])
+            self.assertEqual(sub_run.call_args.kwargs["input"], "你好🙂".encode())
+
+            # 测试 window menubar --detach 启动及单实例复用
+            fake_mb = unittest.mock.MagicMock(pid=7777)
+            fake_mb.poll.return_value = None
+            mb_sig = "Mon menubar-bin recovered"
+            with patch("desktop_windows.subprocess.Popen", return_value=fake_mb) as mb_popen, \
+                    patch("desktop_windows.time.sleep"), \
+                    patch.object(cfctl.Device, "run", return_value=mb_sig):
+                first = cfctl.execute(cfctl.parser().parse_args(
+                    ["--device", "recovered", "window", "menubar", "--detach"]))
+                second = cfctl.execute(cfctl.parser().parse_args(
+                    ["--device", "recovered", "window", "menubar", "--detach"]))
+            self.assertTrue(first["detached"])
+            self.assertEqual(first["pid"], 7777)
+            self.assertTrue(second["already_running"])
+            self.assertEqual(mb_popen.call_count, 1)
+
     def test_device_start_network_flag_checks_running_and_passes_env(self):
         args = cfctl.parser().parse_args(["--device", "original", "device", "start", "--network"])
         with patch.object(cfctl, "vm_running", return_value=True), \

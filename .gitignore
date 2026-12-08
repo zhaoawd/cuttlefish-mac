@@ -19,6 +19,7 @@ htmlcov/
 .DS_Store
 *.dSYM/
 /mac/windowctl
+/mac/menubar
 /tests/window-color
 /tests/window-action
 /tests/cocoa-quit

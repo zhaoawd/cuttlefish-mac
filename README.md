@@ -72,10 +72,14 @@ python3 -B cfctl.py --device original screen capture result.png
 在 Mac 图形会话中，先启动所选实例。使用 `--detach`（`-d`）可在后台托管窗口并立即返回终端（不传 `--detach` 时保持前台运行，便于自动化采集日志）；`window launcher` 默认以 `--detach` 启动独立窗口，`window status` 查看当前存活窗口、布局槽位与最小化挂起状态。
 
 ```sh
+python3 -B cfctl.py --device recovered window menubar --detach
 python3 -B cfctl.py --device recovered window open --detach com.android.settings
 python3 -B cfctl.py --device recovered window open --detach --audio dev.cuttlefish.cfctl.fixture
+python3 -B cfctl.py --device recovered window paste com.android.settings
 python3 -B cfctl.py --device recovered window status
 ```
+
+`window menubar --detach` 会在 macOS 顶部菜单栏常驻轻量图标：可直接启停 Android（支持 `--network` 外网模式）、点选已装应用开独立窗口、查看已打开窗口的运行/最小化挂起状态与音频开关；在任意 Android 窗口聚焦时按全局快捷键 **`⌃⌥I`（Ctrl+Option+I）** 或执行 `window paste 包名`，即可弹出系统原生输入法框，输入中文或 Emoji 后经由 `scrcpy` 剪贴板秒速粘贴到当前 Android 输入框（兼容 WebView 与自绘控件，粘贴后自动恢复 Mac 原剪贴板，无需安装 `text.apk`）。
 
 可在 `window open 包名` 后加 `--video-codec h264` 或 `--video-codec vp8` 指定新窗口的编码格式，加 `--audio` 启用该窗口音频转发。独立窗口默认开启最小化自动节流（窗口最小化超过 1 秒后挂起对应来宾 `scrcpy-server` 编码进程，恢复显示、聚焦或关闭时自动唤醒；需要原始基准对照时可加 `--no-auto-pause` 关闭）。当前测试镜像使用 Android 软件编码；在本机 scrcpy 5.0.1 上，H.264 可用 VideoToolbox 解码，VP8 使用软件解码。[运行条件与帧率](PERFORMANCE.md#2026-11-26-mac-三窗的渲染编码和等待)
 
