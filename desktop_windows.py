@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-from instance_store import LOCAL, lock
+from instance_store import LOCAL, devices, lock
 from phone import vm_headless, vm_running
 
 PACKAGE = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*"
@@ -22,6 +22,21 @@ MINIMIZE_DEBOUNCE_SECONDS = 1.0
 MINIMIZE_POLL_SECONDS = 0.4
 MAX_RECONNECT_ATTEMPTS = 5
 STABLE_SESSION_SECONDS = 15.0
+MENUBAR_APP_NAME = "Cuttlefish"
+MENUBAR_BUNDLE_ID = "dev.cuttlefish.menubar"
+HOMEBREW_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
+
+
+def find_binary(name):
+    found = shutil.which(name)
+    if found:
+        return found
+    if sys.platform == "darwin":
+        for directory in HOMEBREW_BIN_DIRS:
+            candidate = Path(directory) / name
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    return None
 
 
 def discover_scid(scrcpy_pid, runner=None):
@@ -143,24 +158,146 @@ def window_helper():
     return binary
 
 
-def menubar_helper():
+def _stable_app_path():
+    parts = []
+    seen = set()
+    sources = [str(Path(sys.executable).resolve().parent), str(Path(sys.executable).parent),
+               *HOMEBREW_BIN_DIRS, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    for item in sources:
+        if item and item not in seen:
+            seen.add(item)
+            parts.append(item)
+    return os.pathsep.join(parts)
+
+
+def _default_menubar_device(existing_app=None):
+    if existing_app is not None:
+        cfg_file = Path(existing_app) / "Contents/Resources/config.json"
+        if cfg_file.is_file():
+            try:
+                existing = json.loads(cfg_file.read_text(encoding="utf-8"))
+                saved = existing.get("device")
+                if isinstance(saved, str) and saved:
+                    return saved
+            except (OSError, ValueError):
+                pass
+    known = devices()
+    if "recovered" in known:
+        return "recovered"
+    return next(iter(known), "original")
+
+
+def _menubar_config(device_name=None, existing_app=None):
+    resolved_device = device_name or _default_menubar_device(existing_app)
+    extra_env = {}
+    for key in ("QEMU_BINARY_DIR", "CF_INSTANCE_HOME"):
+        val = os.environ.get(key)
+        if val:
+            extra_env[key] = val
+    config = {
+        "python": sys.executable,
+        "cfctl": str(Path(__file__).resolve().with_name("cfctl.py")),
+        "device": resolved_device,
+        "path": _stable_app_path(),
+    }
+    if extra_env:
+        config["env"] = extra_env
+    return config
+
+
+def _codesign_bundle(bundle):
+    signer = shutil.which("codesign")
+    if not signer:
+        return
+    subprocess.run([signer, "--force", "--sign", "-", "--identifier", MENUBAR_BUNDLE_ID, str(bundle)],
+                   check=True, capture_output=True, text=True, timeout=30)
+
+
+def _swap_bundle(staged, target, tmp_dir):
+    backup = Path(tmp_dir) / "previous.app"
+    had_existing = target.exists() or target.is_symlink()
+    if had_existing:
+        os.replace(target, backup)
+    try:
+        os.replace(staged, target)
+    except BaseException:
+        if had_existing and backup.exists() and not target.exists():
+            os.replace(backup, target)
+        raise
+
+
+def _bundle_is_current(app_path, digest, config_text):
+    executable = app_path / "Contents/MacOS" / MENUBAR_APP_NAME
+    plist_file = app_path / "Contents/Info.plist"
+    stamp_file = app_path / "Contents/Resources/build-digest.txt"
+    config_file = app_path / "Contents/Resources/config.json"
+    if not (executable.is_file() and plist_file.is_file() and stamp_file.is_file() and config_file.is_file()):
+        return False
+    try:
+        return (stamp_file.read_text(encoding="utf-8").strip() == digest
+                and config_file.read_text(encoding="utf-8") == config_text)
+    except OSError:
+        return False
+
+
+def menubar_app(device_name=None, target=None):
     root = Path(__file__).resolve().parent
     source = root / "mac/menubar.m"
     header = root / "mac/pasteboard.h"
     plist = root / "mac/menubar-Info.plist"
-    name = "menubar-" + _helper_digest(source, header, plist)
-    binary = LOCAL / "tools" / name
-    if not binary.is_file():
-        binary.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
-        with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
-            compiled = Path(tmp) / name
+    digest = _helper_digest(source, header, plist)
+    app_path = Path(target) if target is not None else (LOCAL / "tools" / f"{MENUBAR_APP_NAME}.app")
+    app_path.parent.mkdir(mode=0o755, exist_ok=True, parents=True)
+    guard = app_path.parent / f".{app_path.name}.lock"
+    with lock(guard, deadline=time.monotonic() + 60):
+        config_text = json.dumps(_menubar_config(device_name, existing_app=app_path),
+                                 indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        if _bundle_is_current(app_path, digest, config_text):
+            return app_path
+        with tempfile.TemporaryDirectory(dir=app_path.parent, prefix=".stage-app-") as tmp:
+            staged = Path(tmp) / f"{MENUBAR_APP_NAME}.app"
+            macos_dir = staged / "Contents/MacOS"
+            resources_dir = staged / "Contents/Resources"
+            macos_dir.mkdir(parents=True)
+            resources_dir.mkdir(parents=True)
+            shutil.copyfile(plist, staged / "Contents/Info.plist")
+            (resources_dir / "config.json").write_text(config_text, encoding="utf-8")
+            (resources_dir / "build-digest.txt").write_text(digest + "\n", encoding="utf-8")
+            executable = macos_dir / MENUBAR_APP_NAME
             subprocess.run(["xcrun", "clang", "-fobjc-arc", "-framework", "AppKit", "-framework",
                             "ApplicationServices", "-framework", "Carbon",
-                            f"-Wl,-sectcreate,__TEXT,__info_plist,{plist}",
-                            source, "-o", compiled],
+                            source, "-o", executable],
                            check=True, timeout=30)
-            os.replace(compiled, binary)
-    return binary
+            _codesign_bundle(staged)
+            _swap_bundle(staged, app_path, tmp)
+    return app_path
+
+
+def install_menubar_app(app_dir=None, device_name=None):
+    source_app = menubar_app(device_name=device_name)
+    dest_dir = Path(app_dir).expanduser().resolve() if app_dir is not None else (Path.home() / "Applications")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest_app = dest_dir / f"{MENUBAR_APP_NAME}.app"
+    if dest_app.resolve(strict=False) == source_app.resolve(strict=False):
+        return dest_app
+    digest = (source_app / "Contents/Resources/build-digest.txt").read_text(encoding="utf-8").strip()
+    config_text = (source_app / "Contents/Resources/config.json").read_text(encoding="utf-8")
+    lock_dir = LOCAL / "tools"
+    lock_dir.mkdir(mode=0o755, exist_ok=True, parents=True)
+    guard = lock_dir / ".install-menubar-app.lock"
+    with lock(guard, deadline=time.monotonic() + 60):
+        if _bundle_is_current(dest_app, digest, config_text):
+            return dest_app
+        with tempfile.TemporaryDirectory(dir=dest_dir, prefix=".stage-app-") as tmp:
+            staged = Path(tmp) / f"{MENUBAR_APP_NAME}.app"
+            shutil.copytree(source_app, staged)
+            _codesign_bundle(staged)
+            _swap_bundle(staged, dest_app, tmp)
+    return dest_app
+
+
+def menubar_helper():
+    return menubar_app() / "Contents/MacOS" / MENUBAR_APP_NAME
 
 
 def paste_window(device, pid, title, text=None):
@@ -387,11 +524,11 @@ def edit_window(device, package):
 
 def scrcpy_client():
     bundled = LOCAL / "tools/scrcpy-macos-aarch64-v5.0.1/scrcpy"
-    binary = str(bundled) if bundled.is_file() else shutil.which("scrcpy")
+    binary = str(bundled) if bundled.is_file() else find_binary("scrcpy")
     if not binary:
-        raise RuntimeError("缺少支持 --flex-display 的 scrcpy，安装方法见 README")
+        raise RuntimeError("缺少支持 --flex-display 的 scrcpy，请运行 cfctl setup --install-deps 或参阅 README")
     return binary, {**os.environ, "ADB_SERVER_SOCKET": "tcp:127.0.0.1:5037",
-                    "ADB": shutil.which("adb") or "adb"}
+                    "ADB": find_binary("adb") or "adb"}
 
 
 def show_primary(device):

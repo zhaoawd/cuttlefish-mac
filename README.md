@@ -4,12 +4,22 @@
 
 ## 启动 Android 手机
 
-在仓库根目录使用 Python 3.12 或更新版本。首次运行或更换机器前，先执行一键环境校验与原生助手预编译（检查 Python、QEMU、ADB、支持 `--flex-display` 的 `scrcpy`、磁盘余量与可用实例，并预编译 `windowctl` 与菜单栏 `menubar`）：
+在仓库根目录使用 Python 3.12 或更新版本。首次运行或更换机器前，先执行一键环境校验、依赖引导安装与原生助手构建（检查 Python、Homebrew、Meta QEMU、ADB、支持 `--flex-display` 的 `scrcpy`、`lz4`、磁盘余量与可用实例，编译 `windowctl` 并生成带独立 `CFBundleIdentifier` 的标准本地应用包 `Cuttlefish.app`）：
 
 ```sh
-python3 -B cfctl.py setup
-# 设置 GUEST_ZIP 和 GUEST_SHA256 后，新建并启动 my-phone。
-python3 -B cfctl.py setup --strict --image "$GUEST_ZIP" --name my-phone --sha256 "$GUEST_SHA256"
+# 仅检查环境并给出缺失依赖的修复命令
+python3 -B cfctl.py setup --check-only
+# 需要时通过 Homebrew 安装缺失的 adb、scrcpy 和 lz4
+python3 -B cfctl.py setup --install-deps
+# 设置 GUEST_ZIP 和 GUEST_SHA256 后，创建 my-phone，并安装以它为默认实例的菜单栏应用
+python3 -B cfctl.py setup --strict --image "$GUEST_ZIP" --name my-phone --sha256 "$GUEST_SHA256" --install-app
+```
+
+在 Finder 中打开 `~/Applications/Cuttlefish.app`。点按菜单栏的 Cuttlefish 图标，确认实例名为 `my-phone`，选择「启动 Android（仅离线独立窗口）」。设备就绪后，在「打开应用」中选择设置。请保留源码目录和运行 setup 的 Python 环境，启动器会使用安装时记录的路径。
+
+也可以用命令行操作同一实例。
+
+```sh
 python3 -B cfctl.py --device my-phone device start --app-windows
 python3 -B cfctl.py --device my-phone window open --detach com.android.settings
 python3 -B cfctl.py --device my-phone window close com.android.settings
@@ -86,6 +96,7 @@ python3 -B cfctl.py --device original screen capture result.png
 在 Mac 图形会话中，先启动所选实例。使用 `--detach`（`-d`）可在后台托管窗口并立即返回终端（不传 `--detach` 时保持前台运行，便于自动化采集日志）；`window launcher` 默认以 `--detach` 启动独立窗口，`window status` 查看当前存活窗口、布局槽位与最小化挂起状态。
 
 ```sh
+open .local-cf/tools/Cuttlefish.app   # 或在运行 setup --install-app 后通过 Spotlight 打开 Cuttlefish
 python3 -B cfctl.py --device recovered window menubar --detach
 python3 -B cfctl.py --device recovered window open --detach com.android.settings
 python3 -B cfctl.py --device recovered window open --detach --audio dev.cuttlefish.cfctl.fixture
@@ -93,7 +104,7 @@ python3 -B cfctl.py --device recovered window paste com.android.settings
 python3 -B cfctl.py --device recovered window status
 ```
 
-`window menubar --detach` 会在 macOS 顶部菜单栏常驻轻量图标：可直接启停 Android（支持 `--network` 外网模式）、点选已装应用开独立窗口、查看已打开窗口的运行/最小化挂起状态与音频开关；在任意 Android 窗口聚焦时按全局快捷键 **`⌃⌥I`（Ctrl+Option+I）** 或执行 `window paste 包名`，即可弹出系统原生输入法框，输入中文或 Emoji 后经由 `scrcpy` 粘贴到当前 Android 输入框，无需安装 `text.apk`。自动粘贴需要 macOS 辅助功能权限，粘贴前后会按 `NSPasteboardItem` 快照保存并还原原剪贴板中的文本、富文本、图片及文件引用（跳过系统延迟文件承诺类型，并将临时文本标记为瞬态）。若本机运行 Thaw、Ice 或 Bartender 等菜单栏管理工具，首次启动的菜单栏图标可能落入隐藏或始终隐藏分区，展开后即可点选或拖入常显区。
+`cfctl setup` 会在 `.local-cf/tools/Cuttlefish.app` 生成标准 macOS `.app` 应用包（`CFBundleIdentifier` 为 `dev.cuttlefish.menubar`，附带本地 ad-hoc 签名与内置 `Contents/Resources/config.json` 默认实例配置；加 `--install-app` 可同步安装到 `~/Applications/Cuttlefish.app`，用 `--device <实例名>` 可指定默认目标实例）。既可直接从 Finder / Spotlight 打开 `Cuttlefish.app`，也可通过 `window menubar --detach` 指定任意实例常驻 macOS 顶部菜单栏：可直接启停 Android（支持 `--network` 外网模式）、点选已装应用开独立窗口、查看已打开窗口的运行/最小化挂起状态与音频开关；在任意 Android 窗口聚焦时按全局快捷键 **`⌃⌥I`（Ctrl+Option+I）** 或执行 `window paste 包名`，即可弹出系统原生输入法框，输入中文或 Emoji 后经由 `scrcpy` 粘贴到当前 Android 输入框，无需安装 `text.apk`。自动粘贴需要 macOS 辅助功能权限（因应用包具备固定路径与 `CFBundleIdentifier`，源码未变更时不会重复重签导致权限失效），粘贴前后会按 `NSPasteboardItem` 快照保存并还原原剪贴板中的文本、富文本、图片及文件引用（跳过系统延迟文件承诺类型，并将临时文本标记为瞬态）。若本机运行 Thaw、Ice 或 Bartender 等菜单栏管理工具，首次启动的菜单栏图标可能落入隐藏或始终隐藏分区，展开后即可点选或拖入常显区。
 
 可在 `window open 包名` 后加 `--video-codec h264` 或 `--video-codec vp8` 指定新窗口的编码格式，加 `--audio` 启用该窗口音频转发。独立窗口默认开启最小化自动节流（窗口最小化超过 1 秒后挂起对应来宾 `scrcpy-server` 编码进程，恢复显示、聚焦或关闭时自动唤醒；需要原始基准对照时可加 `--no-auto-pause` 关闭）。`--detach` 模式同时默认开启断线自动重连（`adb` 服务中断后自动重启 ADB、重连设备并在原槽位恢复窗口，可用 `--no-auto-reconnect` 关闭）；常驻菜单栏 `window menubar` 亦注册了 macOS `NSWorkspaceDidWakeNotification` 唤醒重连钩子（整机睡眠唤醒恢复属实验性能力，当前仅完成单实例 ADB 中断实机验收）。当前测试镜像使用 Android 软件编码；在本机 scrcpy 5.0.1 上，H.264 可用 VideoToolbox 解码，VP8 使用软件解码。[运行条件与帧率](PERFORMANCE.md#2026-11-26-mac-三窗的渲染编码和等待)
 

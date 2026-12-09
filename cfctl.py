@@ -633,9 +633,16 @@ def parser(add_help=True):
     groups.add_parser("logs", add_help=add_help).add_argument("--lines", type=int, default=100)
     groups.add_parser("shell", add_help=add_help).add_argument("command", nargs=argparse.REMAINDER)
     groups.add_parser("doctor", add_help=add_help)
-    setup_cmd = groups.add_parser("setup", add_help=add_help, help="检查本机环境、预编译原生助手并可选组装设备镜像")
-    setup_cmd.add_argument("--check-only", action="store_true", help="仅检查环境，不编译助手或组装镜像")
+    setup_cmd = groups.add_parser("setup", add_help=add_help,
+                                  help="检查本机环境、安装缺失依赖、生成 Cuttlefish.app 并可选组装设备镜像")
+    setup_cmd.add_argument("--check-only", action="store_true", help="仅检查环境，不安装依赖、不编译助手或组装镜像")
     setup_cmd.add_argument("--strict", action="store_true", help="存在任意缺失项时返回非零退出码")
+    setup_cmd.add_argument("--install-deps", action="store_true",
+                           help="macOS：自动通过 Homebrew 安装缺失依赖（adb、scrcpy、lz4）")
+    setup_cmd.add_argument("--install-app", action="store_true",
+                           help="macOS：将生成的 Cuttlefish.app 同步安装至 ~/Applications（或 --app-dir）")
+    setup_cmd.add_argument("--app-dir", type=Path,
+                           help="配合 --install-app 使用：Cuttlefish.app 的安装目录（默认 ~/Applications）")
     setup_cmd.add_argument("--image", type=Path, help="可选：Android CI 设备 ZIP 路径")
     setup_cmd.add_argument("--name", help="配合 --image 使用：组装并注册为命名实例")
     setup_cmd.add_argument("--port", type=int, help="配合 --name 使用：指定本机 ADB 端口")

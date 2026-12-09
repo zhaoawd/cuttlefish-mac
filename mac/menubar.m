@@ -6,6 +6,36 @@
 static NSString *gPythonExe = nil;
 static NSString *gCfctlPath = nil;
 static NSString *gDeviceName = nil;
+static NSString *gExtraPath = nil;
+static NSDictionary<NSString *, NSString *> *gExtraEnv = nil;
+
+static NSDictionary *loadBundleConfig(void) {
+    NSString *cfgPath = [[NSBundle mainBundle] pathForResource:@"config" ofType:@"json"];
+    if (cfgPath.length == 0) return nil;
+    NSData *data = [NSData dataWithContentsOfFile:cfgPath];
+    if (data.length == 0) return nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [parsed isKindOfClass:[NSDictionary class]] ? (NSDictionary *)parsed : nil;
+}
+
+static NSString *mergedSearchPath(NSString *currentPath, NSString *extraPath) {
+    NSMutableArray<NSString *> *entries = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    NSArray<NSString *> *sources = @[
+        currentPath ?: @"",
+        extraPath ?: @"",
+        @"/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    ];
+    for (NSString *chunk in sources) {
+        if (chunk.length == 0) continue;
+        for (NSString *part in [chunk componentsSeparatedByString:@":"]) {
+            if (part.length == 0 || [seen containsObject:part]) continue;
+            [seen addObject:part];
+            [entries addObject:part];
+        }
+    }
+    return [entries componentsJoinedByString:@":"];
+}
 
 @interface CFMenubarController : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *statusItem;
@@ -179,6 +209,18 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
     ]];
     [args addObjectsFromArray:extraArgs];
     task.arguments = args;
+    NSMutableDictionary<NSString *, NSString *> *env =
+        [[NSProcessInfo processInfo].environment mutableCopy];
+    if (gExtraEnv.count > 0) {
+        [gExtraEnv enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSString *val, BOOL *stop) {
+            (void)stop;
+            if (key.length > 0 && val.length > 0 && env[key].length == 0) {
+                env[key] = val;
+            }
+        }];
+    }
+    env[@"PATH"] = mergedSearchPath(env[@"PATH"], gExtraPath);
+    task.environment = env;
     NSPipe *outPipe = [NSPipe pipe];
     task.standardOutput = outPipe;
     task.standardError = [NSFileHandle fileHandleWithNullDevice];
@@ -581,13 +623,50 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 4) {
-            fprintf(stderr, "用法: menubar <python> <cfctl.py> <device>\n");
+        NSMutableArray<NSString *> *positional = [NSMutableArray array];
+        for (int i = 1; i < argc; ++i) {
+            NSString *arg = @(argv[i]);
+            if ([arg hasPrefix:@"-psn_"]) continue;
+            [positional addObject:arg];
+        }
+        NSDictionary *cfg = loadBundleConfig();
+        if ([cfg[@"path"] isKindOfClass:[NSString class]]) {
+            gExtraPath = cfg[@"path"];
+        }
+        if ([cfg[@"env"] isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary<NSString *, NSString *> *extra = [NSMutableDictionary dictionary];
+            [(NSDictionary *)cfg[@"env"] enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+                (void)stop;
+                if ([k isKindOfClass:[NSString class]] && [v isKindOfClass:[NSString class]]) {
+                    extra[k] = v;
+                }
+            }];
+            gExtraEnv = extra;
+        }
+        if (positional.count == 3) {
+            gPythonExe = positional[0];
+            gCfctlPath = positional[1];
+            gDeviceName = positional[2];
+        } else if (positional.count == 0 &&
+                   [cfg[@"python"] isKindOfClass:[NSString class]] &&
+                   [cfg[@"cfctl"] isKindOfClass:[NSString class]] &&
+                   [cfg[@"device"] isKindOfClass:[NSString class]]) {
+            gPythonExe = cfg[@"python"];
+            gCfctlPath = cfg[@"cfctl"];
+            gDeviceName = cfg[@"device"];
+            NSString *bundleId = [NSBundle mainBundle].bundleIdentifier;
+            if (bundleId.length > 0) {
+                pid_t myPid = [NSProcessInfo processInfo].processIdentifier;
+                for (NSRunningApplication *app in [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId]) {
+                    if (app.processIdentifier != myPid && !app.terminated) {
+                        return 0;
+                    }
+                }
+            }
+        } else {
+            fprintf(stderr, "用法: Cuttlefish <python> <cfctl.py> <device>（或通过 Cuttlefish.app 内置配置启动）\n");
             return 2;
         }
-        gPythonExe = @(argv[1]);
-        gCfctlPath = @(argv[2]);
-        gDeviceName = @(argv[3]);
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         gController = [CFMenubarController new];

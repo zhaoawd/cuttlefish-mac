@@ -7,11 +7,12 @@ import struct
 import tempfile
 from threading import Barrier
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import zlib
 
 import cfctl
 from cf_api import RequestError, command as api_command
+import desktop_windows
 from prepare_phone import MIB, SECTOR, write_disk
 import setup_env
 
@@ -21,39 +22,197 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(RequestError):
             api_command({"args": ["setup", "--check-only"]}, Path("."))
 
-    def test_setup_reports_ready_and_precompiles_helpers(self):
+    def test_setup_reports_ready_and_builds_cuttlefish_app(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = Path(tmp) / "demo"
+            inst.mkdir()
+            for fname in ("kernel", "initrd", "system.qcow2", "userdata-overlay.qcow2", "persistent.qcow2"):
+                (inst / fname).touch()
+            app_bundle = Path(tmp) / "Cuttlefish.app"
+            with patch.object(setup_env.sys, "platform", "darwin"), \
+                    patch("setup_env.check_brew", return_value={"supported": True, "ok": True, "path": "/opt/homebrew/bin/brew"}), \
+                    patch("setup_env.check_qemu", return_value={"ok": True, "dir": "/qemu", "version": "QEMU 9.2.3"}), \
+                    patch("setup_env.check_adb", return_value={"ok": True, "path": "/adb", "version": "adb 36"}), \
+                    patch("setup_env.check_scrcpy", return_value={"ok": True, "path": "/scrcpy", "version": "scrcpy 5.0.1"}), \
+                    patch("setup_env.check_lz4", return_value={"ok": True, "path": "/lz4", "version": "lz4 1.10"}), \
+                    patch("setup_env.shutil.which", return_value="/usr/bin/xcrun"), \
+                    patch("setup_env.window_helper", return_value=Path("/tmp/windowctl")) as wh, \
+                    patch("setup_env.menubar_app", return_value=app_bundle) as ma, \
+                    patch("setup_env.devices", return_value={"demo": (inst, 16525)}):
+                report = cfctl.execute(cfctl.parser().parse_args(["setup", "--strict"]))
+            self.assertTrue(report["ready"])
+            self.assertEqual(report["issues"], [])
+            self.assertEqual(report["remediations"], [])
+            self.assertEqual(report["checks"]["helpers"]["compiled"]["windowctl"], "/tmp/windowctl")
+            self.assertEqual(report["checks"]["helpers"]["compiled"]["menubar_app"], str(app_bundle))
+            self.assertEqual(report["checks"]["helpers"]["compiled"]["menubar"],
+                             str(app_bundle / "Contents/MacOS/Cuttlefish"))
+            self.assertTrue(any(str(app_bundle) in step for step in report["next_steps"]))
+            wh.assert_called_once()
+            ma.assert_called_once_with(device_name="demo")
+
+    def test_setup_install_app_syncs_to_target_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = Path(tmp) / "demo"
+            inst.mkdir()
+            for fname in ("kernel", "initrd", "system.qcow2", "userdata-overlay.qcow2", "persistent.qcow2"):
+                (inst / fname).touch()
+            app_dir = Path(tmp) / "Applications"
+            built = Path(tmp) / "tools/Cuttlefish.app"
+            installed = app_dir / "Cuttlefish.app"
+            with patch.object(setup_env.sys, "platform", "darwin"), \
+                    patch("setup_env.check_brew", return_value={"supported": True, "ok": True, "path": "/opt/homebrew/bin/brew"}), \
+                    patch("setup_env.check_qemu", return_value={"ok": True}), \
+                    patch("setup_env.check_adb", return_value={"ok": True}), \
+                    patch("setup_env.check_scrcpy", return_value={"ok": True}), \
+                    patch("setup_env.check_lz4", return_value={"ok": True}), \
+                    patch("setup_env.shutil.which", return_value="/usr/bin/xcrun"), \
+                    patch("setup_env.window_helper", return_value=Path("/tmp/windowctl")), \
+                    patch("setup_env.menubar_app", return_value=built), \
+                    patch("setup_env.install_menubar_app", return_value=installed) as inst_call, \
+                    patch("setup_env.devices", return_value={"demo": (inst, 16525)}):
+                report = cfctl.execute(cfctl.parser().parse_args(
+                    ["--device", "demo", "setup", "--install-app", "--app-dir", str(app_dir)]))
+            inst_call.assert_called_once_with(app_dir=app_dir, device_name="demo")
+            self.assertEqual(report["checks"]["helpers"]["compiled"]["installed_app"], str(installed))
+            self.assertTrue(any(f"open {installed}" in step for step in report["next_steps"]))
+
+    def test_setup_strict_raises_and_reports_remediations_when_checks_fail(self):
+        with patch.object(setup_env.sys, "platform", "darwin"), \
+                patch("setup_env.check_brew", return_value={"supported": True, "ok": True, "path": "/opt/homebrew/bin/brew"}), \
+                patch("setup_env.check_qemu", return_value={"ok": False, "error": "缺少 qemu", "hint": "构建 Meta QEMU"}), \
+                patch("setup_env.check_adb", return_value={"ok": False, "error": "缺少 adb",
+                                                           "brew_cmd": ["brew", "install", "--cask", "android-platform-tools"],
+                                                           "hint": "brew install --cask android-platform-tools"}), \
+                patch("setup_env.check_scrcpy", return_value={"ok": False, "error": "缺少 scrcpy",
+                                                              "brew_cmd": ["brew", "install", "scrcpy"],
+                                                              "hint": "brew install scrcpy"}), \
+                patch("setup_env.check_lz4", return_value={"ok": False, "error": "缺少 lz4",
+                                                           "brew_cmd": ["brew", "install", "lz4"],
+                                                           "hint": "brew install lz4"}), \
+                patch("setup_env.devices", return_value={}):
+            report = cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only"]))
+            self.assertFalse(report["ready"])
+            self.assertGreaterEqual(len(report["issues"]), 4)
+            by_check = {item["check"]: item for item in report["remediations"]}
+            self.assertTrue(by_check["adb"]["auto_installable"])
+            self.assertTrue(by_check["scrcpy"]["auto_installable"])
+            self.assertTrue(by_check["lz4"]["auto_installable"])
+            self.assertFalse(by_check["qemu"]["auto_installable"])
+            self.assertIn("python3 -B cfctl.py setup --install-deps", report["next_steps"])
+            with self.assertRaisesRegex(RuntimeError, "环境检查未通过"):
+                cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--strict"]))
+
+    def test_setup_install_deps_runs_brew_and_rechecks(self):
+        adb_states = [
+            {"ok": False, "error": "缺少 adb", "brew_cmd": ["brew", "install", "--cask", "android-platform-tools"]},
+            {"ok": True, "path": "/opt/homebrew/bin/adb", "version": "adb 36"},
+        ]
+        scrcpy_states = [
+            {"ok": False, "error": "scrcpy 版本过旧", "outdated": True, "bundled": False,
+             "brew_cmd": ["brew", "upgrade", "scrcpy"]},
+            {"ok": True, "path": "/opt/homebrew/bin/scrcpy", "version": "scrcpy 5.0.1"},
+        ]
+        lz4_states = [
+            {"ok": False, "error": "缺少 lz4", "brew_cmd": ["brew", "install", "lz4"]},
+            {"ok": True, "path": "/opt/homebrew/bin/lz4", "version": "lz4 1.10"},
+        ]
+        commands = []
+
+        def fake_run(cmd, **kwargs):
+            commands.append(cmd)
+            return MagicMock(returncode=0, stdout="ok\n", stderr="")
+
         with tempfile.TemporaryDirectory() as tmp:
             inst = Path(tmp) / "demo"
             inst.mkdir()
             for fname in ("kernel", "initrd", "system.qcow2", "userdata-overlay.qcow2", "persistent.qcow2"):
                 (inst / fname).touch()
             with patch.object(setup_env.sys, "platform", "darwin"), \
-                    patch("setup_env.check_qemu", return_value={"ok": True, "dir": "/qemu", "version": "QEMU 9.2.3"}), \
-                    patch("setup_env.check_adb", return_value={"ok": True, "path": "/adb", "version": "adb 36"}), \
-                    patch("setup_env.check_scrcpy", return_value={"ok": True, "path": "/scrcpy", "version": "scrcpy 5.0.1"}), \
-                    patch("setup_env.shutil.which", return_value="/usr/bin/xcrun"), \
-                    patch("setup_env.window_helper", return_value=Path("/tmp/windowctl")) as wh, \
-                    patch("setup_env.menubar_helper", return_value=Path("/tmp/menubar")) as mh, \
+                    patch("setup_env.check_brew", return_value={"supported": True, "ok": True, "path": "/opt/homebrew/bin/brew"}), \
+                    patch("setup_env.check_qemu", return_value={"ok": True, "dir": "/qemu"}), \
+                    patch("setup_env.check_adb", side_effect=adb_states), \
+                    patch("setup_env.check_scrcpy", side_effect=scrcpy_states), \
+                    patch("setup_env.check_lz4", side_effect=lz4_states), \
+                    patch("setup_env.subprocess.run", side_effect=fake_run), \
+                    patch("setup_env.precompile_helpers", return_value={"supported": True, "ok": True, "compiled": {}}), \
                     patch("setup_env.devices", return_value={"demo": (inst, 16525)}):
-                report = cfctl.execute(cfctl.parser().parse_args(["setup", "--strict"]))
-            self.assertTrue(report["ready"])
-            self.assertEqual(report["issues"], [])
-            self.assertEqual(report["checks"]["helpers"]["compiled"]["windowctl"], "/tmp/windowctl")
-            self.assertEqual(report["checks"]["helpers"]["compiled"]["menubar"], "/tmp/menubar")
-            wh.assert_called_once()
-            mh.assert_called_once()
+                report = cfctl.execute(cfctl.parser().parse_args(["setup", "--install-deps", "--strict"]))
+        self.assertTrue(report["ready"])
+        self.assertEqual(commands, [
+            ["/opt/homebrew/bin/brew", "install", "--cask", "android-platform-tools"],
+            ["/opt/homebrew/bin/brew", "upgrade", "scrcpy"],
+            ["/opt/homebrew/bin/brew", "install", "lz4"],
+        ])
+        self.assertEqual([item["dependency"] for item in report["installed_deps"]], ["adb", "scrcpy", "lz4"])
+        self.assertTrue(all(item["ok"] for item in report["installed_deps"]))
 
-    def test_setup_strict_raises_when_checks_fail(self):
+    def test_setup_install_deps_requires_homebrew_and_macos(self):
         with patch.object(setup_env.sys, "platform", "darwin"), \
-                patch("setup_env.check_qemu", return_value={"ok": False, "error": "缺少 qemu"}), \
-                patch("setup_env.check_adb", return_value={"ok": True, "path": "/adb"}), \
-                patch("setup_env.check_scrcpy", return_value={"ok": False, "error": "缺少 scrcpy"}), \
-                patch("setup_env.devices", return_value={}):
-            report = cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only"]))
-            self.assertFalse(report["ready"])
-            self.assertGreaterEqual(len(report["issues"]), 3)
-            with self.assertRaisesRegex(RuntimeError, "环境检查未通过"):
-                cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--strict"]))
+                patch("setup_env.check_brew", return_value={"supported": True, "ok": False,
+                                                            "error": "未找到 Homebrew", "hint": "install brew"}), \
+                patch("setup_env.check_qemu", return_value={"ok": True}), \
+                patch("setup_env.check_adb", return_value={"ok": False}), \
+                patch("setup_env.check_scrcpy", return_value={"ok": False}), \
+                patch("setup_env.check_lz4", return_value={"ok": False}):
+            with self.assertRaisesRegex(RuntimeError, "Homebrew"):
+                cfctl.execute(cfctl.parser().parse_args(["setup", "--install-deps"]))
+        with patch.object(setup_env.sys, "platform", "linux"):
+            with self.assertRaisesRegex(ValueError, "仅支持 macOS"):
+                cfctl.execute(cfctl.parser().parse_args(["setup", "--install-deps"]))
+            with self.assertRaisesRegex(ValueError, "仅支持 macOS"):
+                cfctl.execute(cfctl.parser().parse_args(["setup", "--install-app"]))
+
+    def test_menubar_app_builds_standard_bundle_and_skips_redundant_rebuilds(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "tools/Cuttlefish.app"
+            install_dir = root / "Applications"
+            clang_calls = []
+            sign_calls = []
+
+            def fake_run(cmd, **kwargs):
+                if cmd[0] == "xcrun":
+                    clang_calls.append(cmd)
+                    out = Path(cmd[cmd.index("-o") + 1])
+                    out.write_bytes(b"#!/bin/sh\n")
+                    out.chmod(0o755)
+                elif cmd[0].endswith("codesign"):
+                    sign_calls.append(cmd)
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            with patch.object(desktop_windows, "LOCAL", root / "local"), \
+                    patch("desktop_windows.subprocess.run", side_effect=fake_run), \
+                    patch("desktop_windows.shutil.which", side_effect=lambda n: "/usr/bin/codesign" if n == "codesign" else None):
+                built1 = desktop_windows.menubar_app(device_name="my-phone", target=target)
+                built2 = desktop_windows.menubar_app(device_name="my-phone", target=target)
+                self.assertEqual(built1, target)
+                self.assertEqual(built2, target)
+                self.assertEqual(len(clang_calls), 1)
+                self.assertEqual(len(sign_calls), 1)
+                self.assertTrue((target / "Contents/MacOS/Cuttlefish").is_file())
+                self.assertIn("dev.cuttlefish.menubar", (target / "Contents/Info.plist").read_text())
+                cfg = json.loads((target / "Contents/Resources/config.json").read_text())
+                self.assertEqual(cfg["device"], "my-phone")
+                self.assertTrue(cfg["cfctl"].endswith("cfctl.py"))
+
+                # Changing default device rebuilds bundle with updated config.json
+                desktop_windows.menubar_app(device_name="other-phone", target=target)
+                self.assertEqual(len(clang_calls), 2)
+                self.assertEqual(json.loads((target / "Contents/Resources/config.json").read_text())["device"],
+                                 "other-phone")
+
+                # install_menubar_app copies cleanly to destination and is idempotent
+                installed1 = desktop_windows.install_menubar_app(app_dir=install_dir, device_name="my-phone")
+                installed2 = desktop_windows.install_menubar_app(app_dir=install_dir, device_name="my-phone")
+                expected_installed = install_dir.resolve() / "Cuttlefish.app"
+                self.assertEqual(installed1, expected_installed)
+                self.assertEqual(installed2, expected_installed)
+                self.assertTrue((installed1 / "Contents/MacOS/Cuttlefish").is_file())
+                self.assertEqual(json.loads((installed1 / "Contents/Resources/config.json").read_text())["device"],
+                                 "my-phone")
+                # Lock file must live inside LOCAL/tools, never polluting Applications
+                self.assertFalse((install_dir / ".Cuttlefish.app.lock").exists())
 
     def test_setup_image_assembly_registers_named_instance(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -72,6 +231,7 @@ class SetupTests(unittest.TestCase):
                     patch("setup_env.check_qemu", return_value={"ok": True}), \
                     patch("setup_env.check_adb", return_value={"ok": True}), \
                     patch("setup_env.check_scrcpy", return_value={"ok": False}), \
+                    patch("setup_env.check_lz4", return_value={"ok": True}), \
                     patch("setup_env.prepare", side_effect=fake_prepare) as prep:
                 args = cfctl.parser().parse_args(["setup", "--image", str(archive), "--name", "my-phone",
                                                   "--port", "16600"])
@@ -109,6 +269,7 @@ class SetupTests(unittest.TestCase):
                         patch("setup_env.check_qemu", return_value={"ok": True}), \
                         patch("setup_env.check_adb", return_value={"ok": True}), \
                         patch("setup_env.check_scrcpy", return_value={"ok": True}), \
+                        patch("setup_env.check_lz4", return_value={"ok": True}), \
                         patch("setup_env.precompile_helpers", return_value={}), \
                         patch("setup_env.prepare", side_effect=prepare), ThreadPoolExecutor(2) as pool:
                     jobs = [pool.submit(setup, name, port) for name, port in zip(names, ports)]
@@ -128,9 +289,13 @@ class SetupTests(unittest.TestCase):
                     self.assertEqual({p.name for p in store.iterdir() if p.is_dir()},
                                      {item["name"] for item in registered})
 
-    def test_setup_rejects_conflicting_image_flags(self):
+    def test_setup_rejects_conflicting_flags(self):
         with self.assertRaisesRegex(ValueError, "--check-only"):
             cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--image", "a.zip", "--name", "demo"]))
+        with self.assertRaisesRegex(ValueError, "--install-deps"):
+            cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--install-deps"]))
+        with self.assertRaisesRegex(ValueError, "--install-app"):
+            cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--install-app"]))
         with self.assertRaisesRegex(ValueError, "二选一"):
             cfctl.execute(cfctl.parser().parse_args(["setup", "--image", "a.zip", "--name", "demo", "--dest", "/tmp/x"]))
         with self.assertRaisesRegex(ValueError, "须指定"):
