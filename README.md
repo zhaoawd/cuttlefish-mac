@@ -1,5 +1,7 @@
 # cuttlefish-mac
 
+**Apple Silicon Mac 开发者源码预览版** · [下载 v0.1.0-mac-preview.1 并查看发布说明](https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.1) · [首次安装并启动 Android 手机](#启动-android-手机)
+
 本机已通过 QEMU 直启和 Darwin `launch_cvd` 两条路径启动 Cuttlefish 的 Android 16 ARM64 phone，并在 Cocoa 窗口中验证设置首页。
 
 ## 启动 Android 手机
