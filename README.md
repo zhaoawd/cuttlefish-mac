@@ -6,14 +6,21 @@
 
 ## 启动 Android 手机
 
-在仓库根目录使用 Python 3.12 或更新版本。首次运行或更换机器前，先执行一键环境校验、依赖引导安装与原生助手构建（检查 Python、Homebrew、Meta QEMU、ADB、支持 `--flex-display` 的 `scrcpy`、`lz4`、磁盘余量与可用实例，编译 `windowctl` 并生成带独立 `CFBundleIdentifier` 的标准本地应用包 `Cuttlefish.app`）：
+在仓库根目录使用 Python 3.12 或更新版本（Apple Silicon Mac 需已安装 Homebrew 与 Xcode Command Line Tools）。新机器首次安装可直接执行一条命令完成全流程（自动安装 `adb`/`scrcpy`/`lz4` 与 QEMU 构建依赖、编译安装 Meta QEMU 9.2.3、浅克隆 `< 1 MiB` 的 AOSP 组装工具、下载并校验 Android 16 构建 `14781626` 镜像 ZIP、组装 `my-phone` 实例并安装标准菜单栏应用 `~/Applications/Cuttlefish.app`；已缓存或已构建的产物会自动跳过）：
+
+```sh
+# 首次一键安装并创建 my-phone（新机总下载约 1.05 GiB，M1 实测约 8 分钟）
+python3 -B cfctl.py setup --install-deps --build-qemu --download-image --name my-phone --install-app --strict
+```
+
+如需分步执行或使用本地已下载的设备镜像 ZIP：
 
 ```sh
 # 仅检查环境并给出缺失依赖的修复命令
 python3 -B cfctl.py setup --check-only
 # 需要时通过 Homebrew 安装缺失的 adb、scrcpy 和 lz4
 python3 -B cfctl.py setup --install-deps
-# 设置 GUEST_ZIP 和 GUEST_SHA256 后，创建 my-phone，并安装以它为默认实例的菜单栏应用
+# 使用已有 GUEST_ZIP 和 GUEST_SHA256 创建 my-phone 并安装菜单栏应用
 python3 -B cfctl.py setup --strict --image "$GUEST_ZIP" --name my-phone --sha256 "$GUEST_SHA256" --install-app
 ```
 

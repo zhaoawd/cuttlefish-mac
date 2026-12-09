@@ -2,6 +2,15 @@
 
 Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能评测见 [产品实施 TODO](TODO.md)。以下保留各项实验与验收记录。
 
+### 2026-12-09 Apple M1 外部首装验证与一键 Beta 引导
+
+- 在另一台 Apple M1（16 GiB RAM、macOS 27.0、Python 3.14.4、无全局 QEMU / `scrcpy` / `ninja` / `pkgconf`）上全新 `git clone` 走完完整首装路径：
+  - `cfctl.py setup --install-deps`（1m6s）通过 Homebrew 自动安装 `scrcpy 5.0.1` 并编译 `windowctl` 与 `Cuttlefish.app`。
+  - 从固定提交 `5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a` 拉取 Meta QEMU 9.2.3（40.41 MiB）、打补丁、配置（41s）并编译安装（2m23s），`./cf.sh hvf` 冒烟通过。
+  - 浅克隆 `external/avb`（935 KiB）与 `system/tools/mkbootimg`（56 KiB），下载构建 `14781626` 镜像 ZIP（997.8 MiB，1m35s），组装 `my-phone` 实例（1m43s，逐字节校验 `Images are identical.`），安装 `~/Applications/Cuttlefish.app`。
+- 实测发现并修复 Apple M1 必现启动阻断 Bug：M1 的 HVF 最大 IPA 为 36-bit，QEMU `hw/arm/virt.c` 回退到低位 PCIe ECAM `3f000000.pcie`，原 `manifests/phone.bootconfig` 与 `recovery.py` 硬编码 `4010000000.pcie` 导致 `first_stage_init` 找不到 `/dev/block/by-name/super` 触发 `InitFatalReboot` 且 `qemu.log` 为空。改为 `androidboot.boot_devices=4010000000.pcie,3f000000.pcie`（同时兼容 M1 与 M2/M3/M4）并在 `phone.py` 中通过 `-serial file:kernel.log` 保存早期内核串口日志后，`my-phone` 首次开机 17s，`doctor`、`window open/close com.android.settings`（`720x1280/160` 独立窗口）及优雅关机全部通过（提交 `f9c00c4`）。
+- 为降低外部 Beta 首装门槛，在 `cfctl.py setup` 中新增 `--build-qemu`、`--download-image` 与 AOSP 组装工具自动浅克隆（全部支持幂等跳过、SHA-256 校验与原子落盘），使新机可一条命令完成全流程准备。
+
 ### 2026-12-09 Mac 源码预览版验收
 
 - 在提交 `efea480` 的干净源码副本上应用本轮修改，以 Python 3.13.13、QEMU 9.2.3、scrcpy 5.0.1 和 Xcode 命令行工具运行。镜像使用本地缓存的 Android CI 构建 14781626 ZIP，摘要与 README 一致。AOSP 工具使用 android16-release 的 avb `5ac0c3a`、mkbootimg `808ecd0`。本轮复用了宿主依赖，重新编译了两个 Mac 助手。

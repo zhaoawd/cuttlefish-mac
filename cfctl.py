@@ -638,18 +638,22 @@ def parser(add_help=True):
     setup_cmd.add_argument("--check-only", action="store_true", help="仅检查环境，不安装依赖、不编译助手或组装镜像")
     setup_cmd.add_argument("--strict", action="store_true", help="存在任意缺失项时返回非零退出码")
     setup_cmd.add_argument("--install-deps", action="store_true",
-                           help="macOS：自动通过 Homebrew 安装缺失依赖（adb、scrcpy、lz4）")
+                           help="macOS：自动通过 Homebrew 安装缺失依赖（adb、scrcpy、lz4，及缺失的构建依赖）")
+    setup_cmd.add_argument("--build-qemu", action="store_true",
+                           help="macOS：拉取固定提交并构建 Meta QEMU 9.2.3 至 .local-cf/qemu-install（已就绪时跳过）")
+    setup_cmd.add_argument("--download-image", action="store_true",
+                           help="自动下载并校验默认 Android 16 CI 设备镜像 ZIP（构建 14781626，已缓存时复用）")
     setup_cmd.add_argument("--install-app", action="store_true",
                            help="macOS：将生成的 Cuttlefish.app 同步安装至 ~/Applications（或 --app-dir）")
     setup_cmd.add_argument("--app-dir", type=Path,
                            help="配合 --install-app 使用：Cuttlefish.app 的安装目录（默认 ~/Applications）")
     setup_cmd.add_argument("--image", type=Path, help="可选：Android CI 设备 ZIP 路径")
-    setup_cmd.add_argument("--name", help="配合 --image 使用：组装并注册为命名实例")
+    setup_cmd.add_argument("--name", help="配合 --image / --download-image 使用：组装并注册为命名实例")
     setup_cmd.add_argument("--port", type=int, help="配合 --name 使用：指定本机 ADB 端口")
-    setup_cmd.add_argument("--dest", type=Path, help="配合 --image 使用：组装到指定目录")
-    setup_cmd.add_argument("--sha256", help="配合 --image 使用：校验设备 ZIP 的 SHA-256")
-    setup_cmd.add_argument("--aosp", type=Path, help="配合 --image 使用：AOSP 源码目录（默认 .local-cf/aosp-volume/aosp）")
-    setup_cmd.add_argument("--unpack-bootimg", type=Path, help="配合 --image 使用：unpack_bootimg.py 路径")
+    setup_cmd.add_argument("--dest", type=Path, help="配合 --image / --download-image 使用：组装到指定目录")
+    setup_cmd.add_argument("--sha256", help="配合 --image / --download-image 使用：校验设备 ZIP 的 SHA-256")
+    setup_cmd.add_argument("--aosp", type=Path, help="配合 --image / --download-image 使用：AOSP 源码目录（默认 .local-cf/aosp-volume/aosp）")
+    setup_cmd.add_argument("--unpack-bootimg", type=Path, help="配合 --image / --download-image 使用：unpack_bootimg.py 路径")
     window = actions("window", "open list close launcher edit paste status menubar")
     window["launcher"].add_argument("--search", default="", help="筛选包名")
     window["launcher"].add_argument("--main-display", action="store_true", help="在 Android 主显示器启动")

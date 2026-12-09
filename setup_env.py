@@ -1,4 +1,6 @@
-"""一键检查 Mac/Linux 运行环境、引导或自动安装 Homebrew 依赖、生成 Cuttlefish.app 并可选组装直启镜像。"""
+"""一键检查 Mac/Linux 运行环境、引导或自动安装依赖、构建 Meta QEMU、下载镜像、生成 Cuttlefish.app 并组装直启实例。"""
+import hashlib
+import os
 from pathlib import Path
 import platform
 import shlex
@@ -22,6 +24,21 @@ from prepare_phone import prepare
 MIN_FREE_BYTES = 10 * 1024 ** 3
 BREW_INSTALL_URL = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
 SCRCPY_RELEASE_URL = "https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/macos.md"
+QEMU_REPO = "https://github.com/facebookincubator/qemu-wearables.git"
+QEMU_COMMIT = "5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a"
+QEMU_BUILD_FORMULAE = ("ninja", "pkgconf", "glib", "pixman")
+AOSP_TOOLS_TAG = "android-16.0.0_r1"
+AOSP_TOOL_REPOS = (
+    ("external/avb", "https://android.googlesource.com/platform/external/avb", "avbtool.py"),
+    ("system/tools/mkbootimg", "https://android.googlesource.com/platform/system/tools/mkbootimg", "unpack_bootimg.py"),
+)
+DEFAULT_GUEST_BUILD = "14781626"
+DEFAULT_GUEST_FILENAME = f"aosp_cf_arm64_only_phone-img-{DEFAULT_GUEST_BUILD}.zip"
+DEFAULT_GUEST_URL = (
+    f"https://ci.android.com/builds/submitted/{DEFAULT_GUEST_BUILD}"
+    f"/aosp_cf_arm64_only_phone-userdebug/latest/raw/{DEFAULT_GUEST_FILENAME}"
+)
+DEFAULT_GUEST_SHA256 = "e6bdd6ec3a3e20112bccc477a24b397fec3cb78e8aef5390bdddc8f12f77467b"
 
 
 def first_line(cmd, timeout=5):
@@ -96,11 +113,16 @@ def check_qemu():
     vm = QEMU / "qemu-system-aarch64"
     img = QEMU / "qemu-img"
     if not vm.is_file() or not img.is_file():
+        hint = (
+            "python3 -B cfctl.py setup --install-deps --build-qemu"
+            if sys.platform == "darwin"
+            else "按 README 构建 Meta QEMU 9.2.3 至 .local-cf/qemu-install，或设置 QEMU_BINARY_DIR"
+        )
         return {
             "ok": False,
             "dir": str(QEMU),
             "error": f"缺少 qemu-system-aarch64 或 qemu-img（当前目录 {QEMU}）",
-            "hint": "按 README 构建 Meta QEMU 9.2.3 至 .local-cf/qemu-install，或设置 QEMU_BINARY_DIR",
+            "hint": hint,
         }
     version, err = first_line([str(vm), "--version"])
     if err:
@@ -256,6 +278,237 @@ def _build_remediations(brew, checks, ready_instances, image_requested):
     return remediations
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_aosp_tools(aosp_dir=None):
+    base = (Path(aosp_dir) if aosp_dir is not None else (LOCAL / "aosp-volume/aosp")).resolve()
+    results = []
+    for rel, repo_url, marker in AOSP_TOOL_REPOS:
+        target = base / rel
+        if (target / marker).is_file():
+            results.append({"component": rel, "path": str(target), "downloaded": False})
+            continue
+        if target.exists():
+            raise RuntimeError(f"AOSP 工具目录已存在但缺少 {marker}：{target}，请清理后重试或通过 --aosp 指定有效目录")
+        git_bin = find_binary("git")
+        if not git_bin:
+            raise RuntimeError("缺少 git，无法自动拉取 AOSP 组装工具（external/avb、system/tools/mkbootimg）")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix=f".{target.name}-", dir=target.parent))
+        clone_dir = stage / target.name
+        try:
+            print(f"[setup] 正在拉取 AOSP 组装工具 {rel} ({AOSP_TOOLS_TAG})...", file=sys.stderr, flush=True)
+            proc = subprocess.run(
+                [git_bin, "clone", "--depth", "1", "--branch", AOSP_TOOLS_TAG, repo_url, str(clone_dir)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=180,
+            )
+            if proc.returncode != 0:
+                tail = (proc.stderr or "").strip().splitlines()
+                raise RuntimeError(f"拉取 {rel} 失败：{tail[-1] if tail else f'exit {proc.returncode}'}")
+            if not (clone_dir / marker).is_file():
+                raise RuntimeError(f"拉取的 {rel} 缺少 {marker}")
+            clone_dir.rename(target)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+        results.append({"component": rel, "path": str(target), "downloaded": True})
+    return results
+
+
+def download_guest_image(dest_dir=None, url=DEFAULT_GUEST_URL, filename=DEFAULT_GUEST_FILENAME,
+                         expected_sha256=DEFAULT_GUEST_SHA256):
+    expected = expected_sha256.lower()
+    guest_dir = (Path(dest_dir) if dest_dir is not None else (LOCAL / "guest")).resolve()
+    guest_dir.mkdir(parents=True, exist_ok=True)
+    target = guest_dir / filename
+    if target.is_file():
+        actual = sha256_file(target)
+        if actual == expected:
+            print(f"[setup] 复用已缓存 Android 镜像: {target}", file=sys.stderr, flush=True)
+            return target, {
+                "path": str(target),
+                "build": DEFAULT_GUEST_BUILD,
+                "sha256": actual,
+                "cached": True,
+                "bytes": target.stat().st_size,
+            }
+        print(f"[setup] 缓存镜像校验值不匹配（{actual}），重新下载...", file=sys.stderr, flush=True)
+    curl_bin = find_binary("curl")
+    if not curl_bin:
+        raise RuntimeError("缺少 curl，无法自动下载 Android 镜像")
+    part = guest_dir / f".{filename}.part-{os.getpid()}-{int(time.time())}"
+    try:
+        print(f"[setup] 正在下载 Android 16 CI 镜像（构建 {DEFAULT_GUEST_BUILD}）: {url}",
+              file=sys.stderr, flush=True)
+        proc = subprocess.run(
+            [curl_bin, "-fL", "--retry", "2", "-o", str(part), url],
+            stdout=sys.stderr,
+            stderr=sys.stderr,
+            timeout=1800,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"下载 Android 镜像失败（curl 退出码 {proc.returncode}）")
+        actual = sha256_file(part)
+        if actual != expected:
+            raise ValueError(f"下载的镜像 SHA-256 不符：期望 {expected}，实际 {actual}")
+        part.replace(target)
+    except Exception:
+        part.unlink(missing_ok=True)
+        raise
+    return target, {
+        "path": str(target),
+        "build": DEFAULT_GUEST_BUILD,
+        "sha256": actual,
+        "cached": False,
+        "bytes": target.stat().st_size,
+    }
+
+
+def _missing_qemu_build_formulae():
+    missing = []
+    if not find_binary("ninja"):
+        missing.append("ninja")
+    pkg = find_binary("pkg-config") or find_binary("pkgconf")
+    if not pkg:
+        missing.extend(["pkgconf", "glib", "pixman"])
+        return missing
+    for formula, pc_name in (("glib", "glib-2.0"), ("pixman", "pixman-1")):
+        try:
+            ok = subprocess.run([pkg, "--exists", pc_name], capture_output=True, timeout=5).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        if not ok:
+            missing.append(formula)
+    return missing
+
+
+def build_meta_qemu(brew, install_deps=False, keep_build=False):
+    if sys.platform != "darwin":
+        raise ValueError("--build-qemu 仅支持 macOS")
+    current = check_qemu()
+    if current.get("ok"):
+        return {
+            "ok": True,
+            "skipped": True,
+            "dir": current["dir"],
+            "version": current.get("version"),
+        }
+    if not shutil.which("xcrun"):
+        raise RuntimeError("构建 Meta QEMU 需要 Xcode Command Line Tools (xcrun)，请先执行 xcode-select --install")
+    git_bin = find_binary("git")
+    make_bin = find_binary("make")
+    patch_bin = find_binary("patch")
+    for name, binary in (("git", git_bin), ("make", make_bin), ("patch", patch_bin)):
+        if not binary:
+            raise RuntimeError(f"构建 Meta QEMU 缺少基础工具：{name}")
+    missing = _missing_qemu_build_formulae()
+    installed_build_deps = []
+    if missing:
+        if not install_deps:
+            raise RuntimeError(
+                f"构建 Meta QEMU 缺少构建依赖：{', '.join(missing)}。"
+                f"请先执行 brew install {' '.join(missing)} 或追加 --install-deps"
+            )
+        if not brew.get("ok"):
+            raise RuntimeError(f"无法自动安装 QEMU 构建依赖：{brew.get('error', '未找到 Homebrew')}")
+        cmd = [brew["path"], "install", *missing]
+        print(f"[setup] 正在安装 QEMU 构建依赖: {shlex.join(cmd)}", file=sys.stderr, flush=True)
+        proc = subprocess.run(cmd, stdout=sys.stderr, stderr=sys.stderr, timeout=600)
+        if proc.returncode != 0:
+            raise RuntimeError(f"安装 QEMU 构建依赖失败（exit {proc.returncode}）")
+        installed_build_deps = list(missing)
+
+    prefix = QEMU.parent if QEMU.name == "bin" else QEMU
+    src = LOCAL / "qemu-src"
+    build = LOCAL / "qemu-build"
+    patch_file = ROOT / "patches/qemu-cocoa-quit-trace.patch"
+
+    LOCAL.mkdir(parents=True, exist_ok=True)
+    need_fetch = True
+    if (src / ".git").is_dir():
+        head, err = first_line([git_bin, "-C", str(src), "rev-parse", "HEAD"])
+        if not err and head == QEMU_COMMIT:
+            need_fetch = False
+    if need_fetch:
+        print(f"[setup] 正在拉取 Meta QEMU 9.2.3 源码 ({QEMU_COMMIT[:12]})...", file=sys.stderr, flush=True)
+        src.mkdir(parents=True, exist_ok=True)
+        subprocess.run([git_bin, "init", str(src)], check=True, stdout=subprocess.DEVNULL, stderr=sys.stderr)
+        subprocess.run(
+            [git_bin, "-C", str(src), "fetch", "--depth", "1", QEMU_REPO, QEMU_COMMIT],
+            check=True,
+            stdout=sys.stderr,
+            stderr=sys.stderr,
+            timeout=600,
+        )
+        subprocess.run(
+            [git_bin, "-C", str(src), "checkout", "--detach", "FETCH_HEAD"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+            stderr=sys.stderr,
+        )
+
+    if patch_file.is_file():
+        with patch_file.open("rb") as pf:
+            already = subprocess.run(
+                [patch_bin, "-d", str(src), "-p1", "--dry-run", "-R", "-s"],
+                stdin=pf,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            ).returncode == 0
+        if not already:
+            with patch_file.open("rb") as pf:
+                subprocess.run(
+                    [patch_bin, "-d", str(src), "-p1"],
+                    stdin=pf,
+                    check=True,
+                    stdout=sys.stderr,
+                    stderr=sys.stderr,
+                )
+
+    shutil.rmtree(build, ignore_errors=True)
+    build.mkdir(parents=True, exist_ok=True)
+    configure_cmd = [
+        str(src / "configure"),
+        f"--python={sys.executable}",
+        f"--prefix={prefix}",
+        "--target-list=aarch64-softmmu",
+        "--enable-hvf",
+        "--enable-cocoa",
+        "--enable-vhost-user",
+        "--enable-slirp",
+        "--enable-tools",
+        "--enable-fdt=internal",
+        "--disable-docs",
+    ]
+    print(f"[setup] 正在配置 Meta QEMU 9.2.3 → {prefix}", file=sys.stderr, flush=True)
+    subprocess.run(configure_cmd, cwd=build, check=True, stdout=sys.stderr, stderr=sys.stderr, timeout=600)
+    jobs = str(max(1, os.cpu_count() or 4))
+    print(f"[setup] 正在编译并安装 Meta QEMU 9.2.3 (-j{jobs})...", file=sys.stderr, flush=True)
+    subprocess.run([make_bin, f"-j{jobs}"], cwd=build, check=True, stdout=sys.stderr, stderr=sys.stderr, timeout=1800)
+    subprocess.run([make_bin, "install"], cwd=build, check=True, stdout=sys.stderr, stderr=sys.stderr, timeout=300)
+    if not keep_build:
+        shutil.rmtree(build, ignore_errors=True)
+
+    verified = check_qemu()
+    if not verified.get("ok"):
+        raise RuntimeError(f"Meta QEMU 安装后校验失败：{verified.get('error', '未知错误')}")
+    return {
+        "ok": True,
+        "skipped": False,
+        "dir": verified["dir"],
+        "version": verified.get("version"),
+        "installed_build_deps": installed_build_deps,
+    }
+
+
 def _build_next_steps(remediations, helpers, ready_instances):
     steps = []
     if any(item["auto_installable"] for item in remediations):
@@ -264,7 +517,12 @@ def _build_next_steps(remediations, helpers, ready_instances):
         if not item["auto_installable"] and item.get("command"):
             steps.append(item["command"])
     if not ready_instances:
-        steps.append("python3 -B cfctl.py setup --strict --image <ANDROID_CI_ZIP> --name my-phone --sha256 <SHA256>")
+        if sys.platform == "darwin":
+            steps.append(
+                "python3 -B cfctl.py setup --install-deps --build-qemu --download-image --name my-phone --install-app --strict"
+            )
+        else:
+            steps.append("python3 -B cfctl.py setup --strict --image <ANDROID_CI_ZIP> --name my-phone --sha256 <SHA256>")
     compiled = helpers.get("compiled") if isinstance(helpers, dict) else None
     if isinstance(compiled, dict):
         if compiled.get("installed_app"):
@@ -277,6 +535,8 @@ def _build_next_steps(remediations, helpers, ready_instances):
 
 def run_setup(args):
     install_deps = bool(getattr(args, "install_deps", False))
+    build_qemu_flag = bool(getattr(args, "build_qemu", False))
+    download_image_flag = bool(getattr(args, "download_image", False))
     app_dir = getattr(args, "app_dir", None)
     install_app = bool(getattr(args, "install_app", False)) or app_dir is not None
 
@@ -286,10 +546,34 @@ def run_setup(args):
         raise ValueError("--check-only 不能与 --install-deps 同时使用")
     if args.check_only and install_app:
         raise ValueError("--check-only 不能与 --install-app / --app-dir 同时使用")
+    if args.check_only and build_qemu_flag:
+        raise ValueError("--check-only 不能与 --build-qemu 同时使用")
+    if args.check_only and download_image_flag:
+        raise ValueError("--check-only 不能与 --download-image 同时使用")
+    if download_image_flag and args.image is not None:
+        raise ValueError("--download-image 不能与 --image 同时使用")
     if install_deps and sys.platform != "darwin":
         raise ValueError("--install-deps 仅支持 macOS（通过 Homebrew 安装依赖）")
+    if build_qemu_flag and sys.platform != "darwin":
+        raise ValueError("--build-qemu 仅支持 macOS")
     if install_app and sys.platform != "darwin":
         raise ValueError("--install-app 仅支持 macOS")
+
+    image_requested = args.image is not None or download_image_flag
+    if image_requested:
+        if args.name and args.dest:
+            raise ValueError("--name 与 --dest 只能二选一")
+        if not args.name and not args.dest:
+            raise ValueError("使用 --image / --download-image 时须指定 --name（注册为实例）或 --dest（目标目录）")
+        if args.name:
+            name = valid_name(args.name)
+            dest = home() / name
+            if name in ("darwin-1", "linux-1") or name in devices() or dest.exists():
+                raise ValueError(f"实例已存在：{name}")
+        else:
+            dest = args.dest.resolve()
+            if dest.exists():
+                raise ValueError(f"目标目录已存在：{dest}")
 
     issues = []
     py_ok = sys.version_info >= (3, 12)
@@ -309,6 +593,11 @@ def run_setup(args):
         scrcpy = check_scrcpy()
         lz4 = check_lz4()
 
+    qemu_build_info = None
+    if build_qemu_flag:
+        qemu_build_info = build_meta_qemu(brew, install_deps=install_deps)
+        qemu = check_qemu()
+
     if not qemu["ok"]:
         issues.append(qemu["error"])
     if not adb["ok"]:
@@ -322,16 +611,19 @@ def run_setup(args):
     if not disk_ok:
         issues.append(f"可用磁盘空间不足 10 GiB（当前 {free_bytes // (1024 ** 3)} GiB）")
 
+    downloaded_image = None
+    fetched_aosp_tools = None
     prepared = None
-    if args.image is not None:
-        if args.check_only:
-            raise ValueError("--check-only 不能与 --image 同时使用")
-        if args.name and args.dest:
-            raise ValueError("--name 与 --dest 只能二选一")
-        if not args.name and not args.dest:
-            raise ValueError("使用 --image 时须指定 --name（注册为实例）或 --dest（目标目录）")
-        archive = args.image.resolve(strict=True)
+    if image_requested:
+        expected_sha256 = args.sha256
+        if download_image_flag:
+            expected_sha256 = expected_sha256 or DEFAULT_GUEST_SHA256
+            archive, downloaded_image = download_guest_image(expected_sha256=expected_sha256)
+        else:
+            archive = args.image.resolve(strict=True)
         aosp = (args.aosp or (LOCAL / "aosp-volume/aosp")).resolve()
+        if (download_image_flag or install_deps) and args.aosp is None and args.unpack_bootimg is None:
+            fetched_aosp_tools = ensure_aosp_tools(aosp)
         unpacker = (args.unpack_bootimg or (aosp / "system/tools/mkbootimg/unpack_bootimg.py")).resolve()
         qemu_img = (QEMU / "qemu-img").resolve()
         if args.name:
@@ -343,7 +635,7 @@ def run_setup(args):
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as tmp:
                 stage = Path(tmp) / "data"
-                prepare(archive, aosp, stage, unpacker, qemu_img, args.sha256)
+                prepare(archive, aosp, stage, unpacker, qemu_img, expected_sha256)
                 port = register_instance(root, stage, name, args.port, time.monotonic() + args.timeout)
             prepared = {"name": name, "directory": str(dest), "serial": f"127.0.0.1:{port}"}
         else:
@@ -351,14 +643,14 @@ def run_setup(args):
             if dest.exists():
                 raise ValueError(f"目标目录已存在：{dest}")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            prepare(archive, aosp, dest, unpacker, qemu_img, args.sha256)
+            prepare(archive, aosp, dest, unpacker, qemu_img, expected_sha256)
             prepared = {"directory": str(dest)}
 
     instances = inspect_instances()
     ready_instances = [item["name"] for item in instances if item["ready"]]
     if not ready_instances:
         issues.append("尚未发现已准备好的直启实例，可使用 cfctl setup --image <ZIP> --name <实例名> 组装镜像")
-    if not lz4["ok"] and (args.image is not None or not ready_instances):
+    if not lz4["ok"] and (image_requested or not ready_instances):
         issues.append(lz4["error"])
 
     app_device = _choose_app_device(args, instances)
@@ -383,7 +675,7 @@ def run_setup(args):
     if brew.get("supported"):
         checks["brew"] = brew
 
-    remediations = _build_remediations(brew, checks, ready_instances, args.image is not None)
+    remediations = _build_remediations(brew, checks, ready_instances, image_requested)
     next_steps = _build_next_steps(remediations, helpers, ready_instances)
 
     report = {
@@ -397,6 +689,12 @@ def run_setup(args):
     }
     if installed_deps is not None:
         report["installed_deps"] = installed_deps
+    if qemu_build_info is not None:
+        report["qemu_build"] = qemu_build_info
+    if downloaded_image is not None:
+        report["downloaded_image"] = downloaded_image
+    if fetched_aosp_tools is not None:
+        report["aosp_tools"] = fetched_aosp_tools
     if prepared is not None:
         report["prepared"] = prepared
     if args.strict and not report["ready"]:

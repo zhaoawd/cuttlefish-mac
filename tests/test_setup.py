@@ -306,10 +306,164 @@ class SetupTests(unittest.TestCase):
             cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--install-deps"]))
         with self.assertRaisesRegex(ValueError, "--install-app"):
             cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--install-app"]))
+        with self.assertRaisesRegex(ValueError, "--build-qemu"):
+            cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--build-qemu"]))
+        with self.assertRaisesRegex(ValueError, "--download-image"):
+            cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--download-image", "--name", "demo"]))
+        with self.assertRaisesRegex(ValueError, "--download-image"):
+            cfctl.execute(cfctl.parser().parse_args(["setup", "--download-image", "--image", "a.zip", "--name", "demo"]))
         with self.assertRaisesRegex(ValueError, "二选一"):
             cfctl.execute(cfctl.parser().parse_args(["setup", "--image", "a.zip", "--name", "demo", "--dest", "/tmp/x"]))
         with self.assertRaisesRegex(ValueError, "须指定"):
             cfctl.execute(cfctl.parser().parse_args(["setup", "--image", "a.zip"]))
+        with self.assertRaisesRegex(ValueError, "须指定"):
+            cfctl.execute(cfctl.parser().parse_args(["setup", "--download-image"]))
+        with patch.object(setup_env.sys, "platform", "linux"):
+            with self.assertRaisesRegex(ValueError, "仅支持 macOS"):
+                cfctl.execute(cfctl.parser().parse_args(["setup", "--build-qemu"]))
+
+    def test_ensure_aosp_tools_clones_missing_and_skips_existing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            aosp = Path(tmp) / "aosp"
+            cloned = []
+
+            def fake_run(cmd, **kwargs):
+                cloned.append(cmd)
+                dest = Path(cmd[-1])
+                dest.mkdir(parents=True)
+                marker = "avbtool.py" if dest.name == "avb" else "unpack_bootimg.py"
+                (dest / marker).write_text("# stub\n")
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            with patch("setup_env.find_binary", return_value="/usr/bin/git"), \
+                    patch("setup_env.subprocess.run", side_effect=fake_run):
+                first = setup_env.ensure_aosp_tools(aosp)
+                second = setup_env.ensure_aosp_tools(aosp)
+            self.assertEqual(len(cloned), 2)
+            self.assertTrue(all(item["downloaded"] for item in first))
+            self.assertTrue(all(not item["downloaded"] for item in second))
+            self.assertTrue((aosp / "external/avb/avbtool.py").is_file())
+            self.assertTrue((aosp / "system/tools/mkbootimg/unpack_bootimg.py").is_file())
+
+    def test_download_guest_image_caches_and_rejects_bad_sha256(self):
+        import hashlib
+        payload = b"fake-android-ci-zip-content"
+        expected = hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            guest_dir = Path(tmp) / "guest"
+            calls = []
+
+            def fake_curl(cmd, **kwargs):
+                calls.append(cmd)
+                out = Path(cmd[cmd.index("-o") + 1])
+                out.write_bytes(payload)
+                return MagicMock(returncode=0)
+
+            with patch("setup_env.find_binary", return_value="/usr/bin/curl"), \
+                    patch("setup_env.subprocess.run", side_effect=fake_curl):
+                path1, info1 = setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
+                path2, info2 = setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(path1, path2)
+            self.assertFalse(info1["cached"])
+            self.assertTrue(info2["cached"])
+            self.assertEqual(info1["sha256"], expected)
+
+            # Corrupt checksum must reject and leave no .part file behind
+            bad_dir = Path(tmp) / "bad"
+            with patch("setup_env.find_binary", return_value="/usr/bin/curl"), \
+                    patch("setup_env.subprocess.run", side_effect=fake_curl):
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    setup_env.download_guest_image(dest_dir=bad_dir, expected_sha256="0" * 64)
+            self.assertEqual(list(bad_dir.iterdir()), [])
+
+    def test_build_meta_qemu_skips_when_ready_and_builds_when_missing(self):
+        brew = {"supported": True, "ok": True, "path": "/opt/homebrew/bin/brew"}
+        with patch.object(setup_env.sys, "platform", "darwin"), \
+                patch("setup_env.check_qemu", return_value={"ok": True, "dir": "/qemu", "version": "QEMU 9.2.3"}):
+            skipped = setup_env.build_meta_qemu(brew)
+        self.assertTrue(skipped["ok"])
+        self.assertTrue(skipped["skipped"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / ".local-cf"
+            qbin = local / "qemu-install/bin"
+            executed = []
+            qemu_states = [
+                {"ok": False, "dir": str(qbin), "error": "missing"},
+                {"ok": True, "dir": str(qbin), "version": "QEMU emulator version 9.2.3"},
+            ]
+
+            def fake_run(cmd, **kwargs):
+                executed.append(cmd)
+                if cmd[0].endswith("patch") and "--dry-run" in cmd:
+                    return MagicMock(returncode=1)
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            with patch.object(setup_env.sys, "platform", "darwin"), \
+                    patch.object(setup_env, "LOCAL", local), \
+                    patch.object(setup_env, "QEMU", qbin), \
+                    patch("setup_env.check_qemu", side_effect=qemu_states), \
+                    patch("setup_env.shutil.which", return_value="/usr/bin/xcrun"), \
+                    patch("setup_env.find_binary", side_effect=lambda name: f"/usr/bin/{name}"), \
+                    patch("setup_env._missing_qemu_build_formulae", return_value=["ninja", "pkgconf"]), \
+                    patch("setup_env.subprocess.run", side_effect=fake_run):
+                info = setup_env.build_meta_qemu(brew, install_deps=True)
+            self.assertTrue(info["ok"])
+            self.assertFalse(info["skipped"])
+            self.assertEqual(info["installed_build_deps"], ["ninja", "pkgconf"])
+            self.assertFalse((local / "qemu-build").exists())
+            self.assertTrue(any(cmd[:2] == ["/opt/homebrew/bin/brew", "install"] for cmd in executed))
+            self.assertTrue(any(cmd[0].endswith("/configure") for cmd in executed))
+            self.assertTrue(any(cmd == ["/usr/bin/make", "install"] for cmd in executed))
+
+    def test_one_command_mac_beta_setup_orchestrates_all_steps(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = root / "instances"
+            guest_zip = root / "guest.zip"
+            guest_zip.write_bytes(b"zip")
+            app_dir = root / "Applications"
+
+            def fake_prepare(src, aosp, dest, unpacker, qemu_img, sha256):
+                self.assertEqual(src, guest_zip)
+                self.assertEqual(sha256, setup_env.DEFAULT_GUEST_SHA256)
+                dest.mkdir(parents=True)
+                for fname in ("kernel", "initrd", "system.qcow2", "userdata-overlay.qcow2", "persistent.raw"):
+                    (dest / fname).touch()
+
+            with patch.dict(os.environ, CF_INSTANCE_HOME=str(store)), \
+                    patch.object(setup_env.sys, "platform", "darwin"), \
+                    patch("setup_env.check_brew", return_value={"supported": True, "ok": True, "path": "/opt/homebrew/bin/brew"}), \
+                    patch("setup_env.check_qemu", side_effect=[
+                        {"ok": False, "dir": "/qemu", "error": "missing"},
+                        {"ok": True, "dir": "/qemu", "version": "QEMU 9.2.3"},
+                    ]), \
+                    patch("setup_env.check_adb", return_value={"ok": True, "path": "/adb"}), \
+                    patch("setup_env.check_scrcpy", return_value={"ok": True, "path": "/scrcpy"}), \
+                    patch("setup_env.check_lz4", return_value={"ok": True, "path": "/lz4"}), \
+                    patch("setup_env.install_missing_deps", return_value=[]), \
+                    patch("setup_env.build_meta_qemu", return_value={"ok": True, "skipped": False, "dir": "/qemu"}) as bq, \
+                    patch("setup_env.download_guest_image", return_value=(guest_zip, {"path": str(guest_zip), "cached": False})) as dl, \
+                    patch("setup_env.ensure_aosp_tools", return_value=[{"component": "external/avb", "downloaded": True}]) as aosp_call, \
+                    patch("setup_env.prepare", side_effect=fake_prepare), \
+                    patch("setup_env.precompile_helpers", return_value={
+                        "supported": True,
+                        "ok": True,
+                        "compiled": {"installed_app": str(app_dir / "Cuttlefish.app")},
+                    }):
+                report = cfctl.execute(cfctl.parser().parse_args([
+                    "setup", "--install-deps", "--build-qemu", "--download-image",
+                    "--name", "my-phone", "--install-app", "--app-dir", str(app_dir), "--strict",
+                ]))
+            self.assertTrue(report["ready"])
+            self.assertEqual(report["prepared"]["name"], "my-phone")
+            self.assertTrue(report["qemu_build"]["ok"])
+            self.assertEqual(report["downloaded_image"]["path"], str(guest_zip))
+            self.assertEqual(len(report["aosp_tools"]), 1)
+            bq.assert_called_once()
+            dl.assert_called_once()
+            aosp_call.assert_called_once()
 
     def test_write_disk_generates_valid_gpt_headers_and_crc32(self):
         with tempfile.TemporaryDirectory() as tmp:
