@@ -10,6 +10,7 @@ Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能�
   - 浅克隆 `external/avb`（935 KiB）与 `system/tools/mkbootimg`（56 KiB），下载构建 `14781626` 镜像 ZIP（997.8 MiB，1m35s），组装 `my-phone` 实例（1m43s，逐字节校验 `Images are identical.`），安装 `~/Applications/Cuttlefish.app`。
 - 实测发现并修复 Apple M1 必现启动阻断 Bug：M1 的 HVF 最大 IPA 为 36-bit，QEMU `hw/arm/virt.c` 回退到低位 PCIe ECAM `3f000000.pcie`，原 `manifests/phone.bootconfig` 与 `recovery.py` 硬编码 `4010000000.pcie` 导致 `first_stage_init` 找不到 `/dev/block/by-name/super` 触发 `InitFatalReboot` 且 `qemu.log` 为空。改为 `androidboot.boot_devices=4010000000.pcie,3f000000.pcie`（同时兼容 M1 与 M2/M3/M4）并在 `phone.py` 中通过 `-serial file:kernel.log` 保存早期内核串口日志后，`my-phone` 首次开机 17s，`doctor`、`window open/close com.android.settings`（`720x1280/160` 独立窗口）及优雅关机全部通过（提交 `f9c00c4`）。
 - 为降低外部 Beta 首装门槛，在 `cfctl.py setup` 中新增 `--build-qemu`、`--download-image` 与 AOSP 组装工具自动浅克隆（全部支持幂等跳过、SHA-256 校验与原子落盘），使新机可一条命令完成全流程准备。
+- 整机睡眠与唤醒恢复实机验收通过（Apple M1、macOS 27.0）：启动 `my-phone`（`--app-windows`，QEMU PID `20627`）、独立窗口 `com.android.settings`（PID `20893`）与 `~/Applications/Cuttlefish.app`（PID `20912`），记录来宾 `boot_id=64e3ee90-d8a6-4f62-af54-9ab3e39db33c` 与标记文件。宿主机经 `pmset` 证实于 `17:30:53` 进入 `Deep Idle` 休眠 147 秒、`17:33:20` 硬件唤醒。唤醒后三进程 PID 均不变、`doctor` 全绿、`boot_id` 与标记完好；锁屏期间自动节流挂起并在解锁后自动恢复（`state=visible`, `paused=false`, `reconnects=0`），虚拟显示器 2 焦点、滑动输入与 695 KiB 截屏均通过，随后正常关窗与关机（`qemu=false`, `owns_port=false`）。
 
 ### 2026-12-09 Mac 源码预览版验收
 
