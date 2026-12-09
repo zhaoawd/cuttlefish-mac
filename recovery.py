@@ -56,7 +56,7 @@ def main():
                 subprocess.run(["lz4", "-dc", str(fragment)], stdout=out, check=True)
             config = (work / "vendor_boot/bootconfig").read_bytes()
             if args.fastboot_port:
-                config += b"\nandroidboot.boot_devices=4010000000.pcie\nandroidboot.slot_suffix=_a\n"
+                config += b"\nandroidboot.boot_devices=4010000000.pcie,3f000000.pcie\nandroidboot.slot_suffix=_a\n"
             config += b"\0" * (-(out.tell() + len(config)) % 4)
             out.write(config + struct.pack("<II", len(config), sum(config) & 0xffffffff))
             out.write(b"#BOOTCONFIG\n")

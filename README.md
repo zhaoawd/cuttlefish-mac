@@ -28,7 +28,15 @@ python3 -B cfctl.py --device my-phone window close com.android.settings
 python3 -B cfctl.py --device my-phone device stop
 ```
 
-镜像组装需要 AOSP 的 `external/avb` 和 `system/tools/mkbootimg`。默认从 `.local-cf/aosp-volume/aosp` 查找，可用 `--aosp` 指定其他源码目录。设置 `QEMU_BINARY_DIR` 可指定包含 `qemu-system-aarch64` 和 `qemu-img` 的目录。
+镜像组装仅需要 AOSP 的 `external/avb` 和 `system/tools/mkbootimg`（合计不足 1 MiB，无需同步整套 AOSP）。默认从 `.local-cf/aosp-volume/aosp` 查找，可用 `--aosp` 指定其他源码目录。设置 `QEMU_BINARY_DIR` 可指定包含 `qemu-system-aarch64` 和 `qemu-img` 的目录。
+
+```sh
+mkdir -p .local-cf/aosp-volume/aosp/external .local-cf/aosp-volume/aosp/system/tools
+git clone --depth 1 --branch android-16.0.0_r1 \
+  https://android.googlesource.com/platform/external/avb .local-cf/aosp-volume/aosp/external/avb
+git clone --depth 1 --branch android-16.0.0_r1 \
+  https://android.googlesource.com/platform/system/tools/mkbootimg .local-cf/aosp-volume/aosp/system/tools/mkbootimg
+```
 
 以下命令用于已有的默认实例 `original`。`start` 复用本实例的写入层，`verify` 唤醒设备并打开设置，`stop` 通过来宾系统正常关机。
 
@@ -288,11 +296,21 @@ python3 -B cfctl.py --device darwin-1 device stop
 - QEMU 固定到 `5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a`，版本为 9.2.3。[Meta QEMU](https://github.com/facebookincubator/qemu-wearables/tree/5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a)
 - 宿主补丁固定到 `1dd3aa239e02cce10d79d80d68823181a64ce078`。Meta 的精简清单包含 274 个项目，默认标签为 `android-16.0.0_r1`，其中 WebViewBootstrap 使用 `main`。[宿主构建说明](https://github.com/facebookincubator/cuttlefish-wearables/tree/1dd3aa239e02cce10d79d80d68823181a64ce078)
 
-在固定版本 QEMU 源码的空构建目录中配置。需要 Python、Ninja、pkg-config、GLib、Pixman 和 Xcode 的 `Rez`、`SetFile`。所选源码包含 Meson wheel，Meson 可通过源码的 wrap 文件获取其余子项目。
+在固定版本 QEMU 源码的空构建目录中配置。需要 Python（≥ 3.12）、Ninja、pkg-config、GLib、Pixman 和 Xcode 的 `Rez`、`SetFile`。所选源码包含 Meson wheel，Meson 可通过源码的 wrap 文件获取其余子项目。
 
-构建前在 QEMU 源码根目录执行 `patch -p1 < "$PROJECT/patches/qemu-cocoa-quit-trace.patch"`，其中 `PROJECT` 指向本仓库。启动实例时设置 `CF_COCOA_QUIT_TRACE=1` 可记录 Cocoa 退出请求。直启实例将记录写入 `qemu.log`。窗口关闭路径记录 `action=window-close`，退出 Apple Event 提供发送 PID 时记录 `sender_pid`，通用退出路径记录 `request=terminate`。确认框返回后记录 `decision=quit` 或 `decision=cancel`。可用 `CF_TEST_COCOA_TRACE=1 python3 -B -m unittest discover -s tests -p test_cocoa.py -v` 验证独立无磁盘实例收到的发送 PID；追加 `CF_TEST_COCOA_WINDOW=1` 可同时验证关闭窗口后点击 Cancel 时的日志和 QMP 响应（窗口用例需要宿主授予测试进程 macOS 辅助功能权限）。
+构建前在 QEMU 源码根目录执行 `patch -p1 < "$PROJECT/patches/qemu-cocoa-quit-trace.patch"`，其中 `PROJECT` 指向本仓库。启动实例时设置 `CF_COCOA_QUIT_TRACE=1` 可记录 Cocoa 退出请求。直启实例将记录写入 `qemu.log`（早期内核串口输出保存在实例目录的 `kernel.log`）。窗口关闭路径记录 `action=window-close`，退出 Apple Event 提供发送 PID 时记录 `sender_pid`，通用退出路径记录 `request=terminate`。确认框返回后记录 `decision=quit` 或 `decision=cancel`。可用 `CF_TEST_COCOA_TRACE=1 python3 -B -m unittest discover -s tests -p test_cocoa.py -v` 验证独立无磁盘实例收到的发送 PID；追加 `CF_TEST_COCOA_WINDOW=1` 可同时验证关闭窗口后点击 Cancel 时的日志和 QMP 响应（窗口用例需要宿主授予测试进程 macOS 辅助功能权限）。
 
 ```sh
+brew install ninja pkgconf glib pixman
+PROJECT="$PWD"
+QEMU_SRC="$PROJECT/.local-cf/qemu-src"
+QEMU_PREFIX="$PROJECT/.local-cf/qemu-install"
+git init "$QEMU_SRC"
+git -C "$QEMU_SRC" fetch --depth 1 \
+  https://github.com/facebookincubator/qemu-wearables.git 5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a
+git -C "$QEMU_SRC" checkout --detach FETCH_HEAD
+patch -d "$QEMU_SRC" -p1 < "$PROJECT/patches/qemu-cocoa-quit-trace.patch"
+mkdir -p "$PROJECT/.local-cf/qemu-build" && cd "$PROJECT/.local-cf/qemu-build"
 "$QEMU_SRC/configure" --prefix="$QEMU_PREFIX" --target-list=aarch64-softmmu \
   --enable-hvf --enable-cocoa --enable-vhost-user --enable-slirp \
   --enable-tools --enable-fdt=internal --disable-docs

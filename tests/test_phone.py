@@ -67,6 +67,20 @@ class PhoneDisplayTests(unittest.TestCase):
             with patch("phone.adb", return_value="OTHER-DEVICE"):
                 self.assertFalse(phone.guest_matches_instance(directory))
 
+    def test_bootconfig_includes_m1_low_pcie_ecam_and_serial_logs_kernel(self):
+        bootconfig = (ROOT / "manifests/phone.bootconfig").read_text()
+        self.assertIn("androidboot.boot_devices=4010000000.pcie,3f000000.pcie\n", bootconfig)
+        recovery_src = (ROOT / "recovery.py").read_text()
+        self.assertIn("androidboot.boot_devices=4010000000.pcie,3f000000.pcie", recovery_src)
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for filename in ("kernel", "initrd", "userdata-overlay.qcow2", "persistent.raw", "system.qcow2"):
+                (directory / filename).touch()
+            with patch.object(phone, "PHONE", directory), patch("phone.subprocess.Popen") as popen:
+                phone.start_vm(None, None)
+                args = popen.call_args.args[0]
+                self.assertEqual(args[args.index("-serial") + 1], "file:kernel.log")
+
 
 @unittest.skipUnless(os.environ.get("CF_TEST_PHONE") and os.environ.get("GUEST_ZIP"),
                      "需要 macOS 图形会话、已同步的 AOSP 和设备 ZIP")

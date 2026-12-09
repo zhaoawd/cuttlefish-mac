@@ -101,7 +101,7 @@ def start_vm(console_input, boot_log):
         "-nodefaults", "-display", "cocoa,use-bgra=on" if display == "cocoa" else display,
         "-monitor", "none", "-qmp", "unix:.control/qmp.sock,server=on,wait=off",
         "-pidfile", str(PHONE / "qemu.pid"),
-        "-serial", "null", "-no-reboot",
+        "-serial", "file:kernel.log", "-no-reboot",
         "-kernel", str(disks / "kernel"), "-initrd", str(disks / "initrd"),
         "-append", "console=ttyAMA0 earlycon=pl011,mmio32,0x09000000 printk.devkmsg=on init=/init bootconfig panic=-1",
         "-device", "virtio-gpu-pci,xres=720,yres=1280", "-device", "virtio-rng-pci",
@@ -181,7 +181,9 @@ def launch_and_connect():
             deadline = time.monotonic() + phone_timeout(180)
             while time.monotonic() < deadline:
                 if vm is not None and vm.poll() is not None:
-                    raise RuntimeError(f"QEMU 启动失败，日志见 {PHONE / 'qemu.log'}")
+                    raise RuntimeError(
+                        f"QEMU 启动失败（退出码 {vm.returncode}），日志见 {PHONE / 'qemu.log'} 和 {PHONE / 'kernel.log'}"
+                    )
                 console.write(b"\necho CFREADY$(getprop sys.boot_completed)\n")
                 time.sleep(1)
                 if re.search(rb"(?:^|\n)CFREADY1\r*\n", output.read()):
