@@ -2,6 +2,15 @@
 
 Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能评测见 [产品实施 TODO](TODO.md)。以下保留各项实验与验收记录。
 
+### 2026-12-09 Mac 源码预览版验收
+
+- 在提交 `efea480` 的干净源码副本上应用本轮修改，以 Python 3.13.13、QEMU 9.2.3、scrcpy 5.0.1 和 Xcode 命令行工具运行。镜像使用本地缓存的 Android CI 构建 14781626 ZIP，摘要与 README 一致。AOSP 工具使用 android16-release 的 avb `5ac0c3a`、mkbootimg `808ecd0`。本轮复用了宿主依赖，重新编译了两个 Mac 助手。
+- `setup --strict --image … --name preview --port 18624` 在空注册目录完成组装和注册。另在空目录运行 `--json setup --strict`，验证自动端口分配和完整标准输出可由 JSON 解析器读取。首装输出和镜像比较日志位于 `.local-cf/preview-review/install-json.json`、`install-json.log`。
+- 在干净源码目录运行 `python -B -m unittest discover -s tests -v`，88 项中 75 项通过、13 项条件跳过。并发注册回归覆盖自动端口、同一显式端口及同名实例竞争。日志位于 `.local-cf/preview-review/unit.log`。
+- 专用实例经 HVF 首次启动、安装测试 APK、写入随机标记。正常关机重启后读回标记和应用，验证点击反馈。独立应用窗口使用次显示器，断开该实例的 ADB 后恢复到原槽位。首轮使用缓存 APK 时未能读到目标输入框，随后用当前源码重建测试 APK 和读回工具，分别通过 CLI 粘贴及菜单栏快捷键发送中文与 emoji，并从目标输入框核对。报告位于 `.local-cf/preview-review/` 的 `hardware.json`、`paste.json` 和 `menu-retry.json`。
+- 菜单栏启动与单实例复用通过。初轮通过菜单点选应用的自动化验收未取得目标菜单项，复查定位到本机菜单栏管理工具 Thaw 启用了 `AlwaysHidden` 分区，导致 macOS 27.2 `MenuBarAgent` 将新状态栏项折叠隐藏（`AXExtrasMenuBar` 返回无值）；同期修复了 `mac/menubar.m` 在菜单打开期间异步刷新重建菜单、`autoenablesItems` 覆盖禁用态与启动生命周期问题，并嵌入 `Info.plist`。展开 Thaw 始终隐藏区后，实机点选 `Cuttlefish` 菜单栏图标 →「打开应用」→ `com.android.settings`，确认独立窗口在 `left` 槽位变为 `visible`。
+- 快捷粘贴改由 `mac/pasteboard.h` 按 `NSPasteboardItem` 全类型快照保存与还原原剪贴板（保留富文本、PNG/TIFF 图片、多文件 URL 及自定义二进制类型，跳过延迟文件承诺类型并标记临时文本为瞬态）。新增 `tests/test_pasteboard.py` 验证真实 AppKit `NSPasteboard` 往返，并在 `recovered` 上实机验证 `window paste` 后 PNG 与 RTF 字节保持完整。整机睡眠与唤醒仍未验收。最终状态为 `qemu=false`、`owns_port=false`。
+
 ### 单客户端联调与节点运维
 
 - [x] 本机 Chrome 作为客户端，Lima 作为服务端。HTTPS 入口及本机回环入口均已实际登录、取得画面、点击变蓝、空格恢复黑色并释放控制权。ICE 实际选中的目标为 Mac 的局域网地址、TCP 8791。HTTPS（`.local-cf/lan-test/mac-after-reset.json`） · 回环网页（`.local-cf/lan-test/mac-user-entry.json`）

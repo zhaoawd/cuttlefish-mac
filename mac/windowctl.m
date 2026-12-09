@@ -1,5 +1,6 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
+#import "pasteboard.h"
 
 @interface AppFilter : NSObject <NSSearchFieldDelegate>
 @property(copy) NSArray<NSString *> *packages;
@@ -139,12 +140,11 @@ static int pasteText(NSRunningApplication *app, pid_t pid, const char *title) {
         return 1;
     }
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    NSString *previous = [pb stringForType:NSPasteboardTypeString];
-    [pb clearContents];
-    [pb setString:text forType:NSPasteboardTypeString];
-    NSInteger markedCount = pb.changeCount;
+    BOOL trusted = AXIsProcessTrusted();
+    NSArray<NSArray<NSArray *> *> *previous = trusted ? cfSnapshotPasteboard(pb) : nil;
+    NSInteger markedCount = cfSetTemporaryPasteString(pb, text, trusted);
     BOOL pasted = NO;
-    if (AXIsProcessTrusted()) {
+    if (trusted) {
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
         CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
         // SDL2/scrcpy 在 macOS 下按左 Command (kVK_Command=55 + NX_DEVICELCMDKEYMASK=0x8) 识别 MOD=lsuper。
@@ -174,8 +174,7 @@ static int pasteText(NSRunningApplication *app, pid_t pid, const char *title) {
         if (source) CFRelease(source);
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.30]];
         if (pasted && pb.changeCount == markedCount) {
-            [pb clearContents];
-            if (previous) [pb setString:previous forType:NSPasteboardTypeString];
+            cfRestorePasteboard(pb, previous);
         }
     }
     printf("{\"pasted\":%s,\"copied\":true}\n", pasted ? "true" : "false");

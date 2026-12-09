@@ -1,14 +1,14 @@
 """一键检查 Mac/Linux 运行环境、预编译原生助手并可选组装直启镜像。"""
-import json
-import os
 from pathlib import Path
 import platform
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 from desktop_windows import menubar_helper, window_helper
-from instance_store import LOCAL, allocate_port, devices, home, valid_name
+from instance_store import LOCAL, devices, home, register_instance, valid_name
 from phone import QEMU, ROOT, disk_directory, persistent_disk
 from prepare_phone import prepare
 
@@ -142,14 +142,15 @@ def run_setup(args):
         qemu_img = (QEMU / "qemu-img").resolve()
         if args.name:
             name = valid_name(args.name)
-            entries = devices()
-            if name in ("darwin-1", "linux-1") or name in entries or (home() / name).exists():
+            root = home()
+            dest = root / name
+            if name in ("darwin-1", "linux-1") or name in devices() or dest.exists():
                 raise ValueError(f"实例已存在：{name}")
-            home().mkdir(mode=0o700, parents=True, exist_ok=True)
-            dest = home() / name
-            port = allocate_port(args.port, entries)
-            prepare(archive, aosp, dest, unpacker, qemu_img, args.sha256)
-            (dest / "instance.json").write_text(json.dumps({"port": port}))
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as tmp:
+                stage = Path(tmp) / "data"
+                prepare(archive, aosp, stage, unpacker, qemu_img, args.sha256)
+                port = register_instance(root, stage, name, args.port, time.monotonic() + args.timeout)
             prepared = {"name": name, "directory": str(dest), "serial": f"127.0.0.1:{port}"}
         else:
             dest = args.dest.resolve()

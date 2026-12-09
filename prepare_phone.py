@@ -105,11 +105,11 @@ def prepare(archive, aosp, destination, unpacker, qemu_img, expected_sha256=None
         write_disk(raw, partitions)
         write_disk(result / "persistent.raw", [("frp", MIB, None)])
         subprocess.run([qemu_img, "convert", "-c", "-f", "raw", "-O", "qcow2", raw,
-                        result / "system.qcow2"], check=True)
+                        result / "system.qcow2"], check=True, stdout=sys.stderr)
         subprocess.run([qemu_img, "compare", "-f", "raw", "-F", "qcow2", raw,
-                        result / "system.qcow2"], check=True)
+                        result / "system.qcow2"], check=True, stdout=sys.stderr)
         subprocess.run([qemu_img, "create", "-f", "qcow2", "-F", "qcow2", "-b",
-                        "system.qcow2", "userdata-overlay.qcow2"], cwd=result, check=True)
+                        "system.qcow2", "userdata-overlay.qcow2"], cwd=result, check=True, stdout=sys.stderr)
         for name in ("boot", "init_boot", "vendor_boot"):
             subprocess.run([sys.executable, unpacker, "--boot_img", work / f"{name}.img",
                             "--out", work / name], check=True, stdout=subprocess.DEVNULL)

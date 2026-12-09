@@ -1,9 +1,11 @@
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
 from pathlib import Path
 import struct
 import tempfile
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 import zlib
@@ -79,6 +81,52 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(report["prepared"]["serial"], "127.0.0.1:16600")
             self.assertEqual(json.loads((store / "my-phone/instance.json").read_text()), {"port": 16600})
             self.assertTrue(any(item["name"] == "my-phone" and item["ready"] for item in report["instances"]))
+
+    def test_concurrent_setup_registration(self):
+        for names, ports, successes in (
+            (("first", "second"), (None, None), 2),
+            (("first", "second"), (16600, 16600), 1),
+            (("first", "first"), (None, None), 1),
+        ):
+            with self.subTest(names=names, ports=ports), tempfile.TemporaryDirectory() as tmp:
+                archive = Path(tmp) / "guest.zip"
+                archive.touch()
+                store = Path(tmp) / "instances"
+                assembled = Barrier(2)
+
+                def prepare(src, aosp, dest, *args):
+                    assembled.wait(timeout=5)
+                    dest.mkdir()
+                    (dest / "kernel").touch()
+
+                def setup(name, port):
+                    argv = ["setup", "--image", str(archive), "--name", name]
+                    if port is not None:
+                        argv.extend(["--port", str(port)])
+                    return cfctl.execute(cfctl.parser().parse_args(argv))["prepared"]
+
+                with patch.dict(os.environ, CF_INSTANCE_HOME=str(store)), \
+                        patch("setup_env.check_qemu", return_value={"ok": True}), \
+                        patch("setup_env.check_adb", return_value={"ok": True}), \
+                        patch("setup_env.check_scrcpy", return_value={"ok": True}), \
+                        patch("setup_env.precompile_helpers", return_value={}), \
+                        patch("setup_env.prepare", side_effect=prepare), ThreadPoolExecutor(2) as pool:
+                    jobs = [pool.submit(setup, name, port) for name, port in zip(names, ports)]
+                    registered = []
+                    for job in jobs:
+                        try:
+                            registered.append(job.result(timeout=10))
+                        except ValueError as exc:
+                            self.assertRegex(str(exc), "实例已存在|ADB 端口已分配")
+                    self.assertEqual(len(registered), successes)
+                    entries = setup_env.devices()
+                    self.assertEqual(len({item["serial"] for item in registered}), successes)
+                    for item in registered:
+                        directory, port = entries[item["name"]]
+                        self.assertTrue((directory / "kernel").is_file())
+                        self.assertEqual(item["serial"], f"127.0.0.1:{port}")
+                    self.assertEqual({p.name for p in store.iterdir() if p.is_dir()},
+                                     {item["name"] for item in registered})
 
     def test_setup_rejects_conflicting_image_flags(self):
         with self.assertRaisesRegex(ValueError, "--check-only"):

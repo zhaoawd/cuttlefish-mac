@@ -1,16 +1,19 @@
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
+#import "pasteboard.h"
 
 static NSString *gPythonExe = nil;
 static NSString *gCfctlPath = nil;
 static NSString *gDeviceName = nil;
 
-@interface CFMenubarController : NSObject <NSMenuDelegate>
+@interface CFMenubarController : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong) NSStatusItem *statusItem;
 @property(strong) NSMenu *menu;
 @property(strong) dispatch_queue_t workerQueue;
 @property(assign) BOOL refreshing;
+@property(assign) BOOL menuOpen;
+@property(assign) BOOL pendingRebuild;
 @property(assign) BOOL busyAction;
 @property(copy) NSString *busyMessage;
 @property(assign) BOOL deviceOnline;
@@ -79,12 +82,11 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
     if (text.length == 0) return NO;
     if (!focusAndRaise(pid, title)) return NO;
     NSPasteboard *pb = [NSPasteboard generalPasteboard];
-    NSString *previous = [pb stringForType:NSPasteboardTypeString];
-    [pb clearContents];
-    [pb setString:text forType:NSPasteboardTypeString];
-    NSInteger markedCount = pb.changeCount;
+    BOOL trusted = AXIsProcessTrusted();
+    NSArray<NSArray<NSArray *> *> *previous = trusted ? cfSnapshotPasteboard(pb) : nil;
+    NSInteger markedCount = cfSetTemporaryPasteString(pb, text, trusted);
     BOOL pasted = NO;
-    if (AXIsProcessTrusted()) {
+    if (trusted) {
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.08]];
         CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
         // SDL2/scrcpy 在 macOS 下按左 Command (kVK_Command=55 + NX_DEVICELCMDKEYMASK=0x8) 识别 MOD=lsuper。
@@ -114,8 +116,7 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
         if (source) CFRelease(source);
         [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.30]];
         if (pasted && pb.changeCount == markedCount) {
-            [pb clearContents];
-            if (previous) [pb setString:previous forType:NSPasteboardTypeString];
+            cfRestorePasteboard(pb, previous);
         }
     }
     return pasted;
@@ -129,10 +130,18 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
     _workerQueue = dispatch_queue_create("dev.cuttlefish.menubar.worker", DISPATCH_QUEUE_SERIAL);
     _openWindows = @[];
     _installedApps = @[];
-    _statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
-    _menu = [[NSMenu alloc] initWithTitle:@"Cuttlefish"];
-    _menu.delegate = self;
-    _statusItem.menu = _menu;
+    return self;
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    (void)note;
+    self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    self.statusItem.autosaveName = @"CuttlefishMenubar";
+    self.statusItem.visible = YES;
+    self.menu = [[NSMenu alloc] initWithTitle:@"Cuttlefish"];
+    self.menu.autoenablesItems = NO;
+    self.menu.delegate = self;
+    self.statusItem.menu = self.menu;
     [self updateStatusButton];
     [self rebuildMenu];
     [self registerGlobalHotKey];
@@ -141,12 +150,11 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
                                                                name:NSWorkspaceDidWakeNotification
                                                              object:nil];
     [self refreshState];
-    _pollTimer = [NSTimer scheduledTimerWithTimeInterval:8.0
-                                                  target:self
-                                                selector:@selector(refreshState)
-                                                userInfo:nil
-                                                 repeats:YES];
-    return self;
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:8.0
+                                                      target:self
+                                                    selector:@selector(refreshState)
+                                                    userInfo:nil
+                                                     repeats:YES];
 }
 
 - (void)registerGlobalHotKey {
@@ -172,9 +180,8 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
     [args addObjectsFromArray:extraArgs];
     task.arguments = args;
     NSPipe *outPipe = [NSPipe pipe];
-    NSPipe *errPipe = [NSPipe pipe];
     task.standardOutput = outPipe;
-    task.standardError = errPipe;
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
     NSError *err = nil;
     if (![task launchAndReturnError:&err]) {
         return @{@"ok": @NO, @"error": err.localizedDescription ?: @"launch failed"};
@@ -253,6 +260,10 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
             apps = @[];
         }
         dispatch_async(dispatch_get_main_queue(), ^{
+            BOOL changed = (self.deviceOnline != online || self.deviceRunning != running ||
+                            self.networkEnabled != net ||
+                            ![self.openWindows isEqualToArray:wins] ||
+                            ![self.installedApps isEqualToArray:apps]);
             self.deviceOnline = online;
             self.deviceRunning = running;
             self.networkEnabled = net;
@@ -260,7 +271,13 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
             self.installedApps = apps;
             self.refreshing = NO;
             [self updateStatusButton];
-            [self rebuildMenu];
+            if (changed) {
+                if (self.menuOpen) {
+                    self.pendingRebuild = YES;
+                } else {
+                    [self rebuildMenu];
+                }
+            }
         });
     });
 }
@@ -547,7 +564,17 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
 
 - (void)menuWillOpen:(NSMenu *)menu {
     (void)menu;
+    self.menuOpen = YES;
     [self refreshState];
+}
+
+- (void)menuDidClose:(NSMenu *)menu {
+    (void)menu;
+    self.menuOpen = NO;
+    if (self.pendingRebuild) {
+        self.pendingRebuild = NO;
+        [self rebuildMenu];
+    }
 }
 
 @end
@@ -564,6 +591,7 @@ int main(int argc, char **argv) {
         [NSApplication sharedApplication];
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         gController = [CFMenubarController new];
+        NSApp.delegate = gController;
         [NSApp run];
     }
     return 0;

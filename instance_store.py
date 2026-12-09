@@ -118,6 +118,17 @@ def allocate_port(port, entries):
     raise ValueError("ADB 端口已分配或不可用")
 
 
+def register_instance(root, stage, name, port, deadline):
+    with lock(root / "registry.lock", deadline=deadline):
+        entries = devices()
+        if name in entries or (root / name).exists():
+            raise ValueError(f"实例已存在：{name}")
+        port = allocate_port(port, entries)
+        (stage / "instance.json").write_text(json.dumps({"port": port}))
+        stage.rename(root / name)
+    return port
+
+
 def clone(device, name, port, clean):
     name = valid_name(name)
     directory = device.directory
@@ -132,13 +143,7 @@ def clone(device, name, port, clean):
             if not clean:
                 offline(directory)
             copy_disks(disk_directory(directory), stage, device, clean)
-        with lock(root / "registry.lock", deadline=device.deadline):
-            entries = devices()
-            if name in entries or (root / name).exists():
-                raise ValueError(f"实例已存在：{name}")
-            port = allocate_port(port, entries)
-            (stage / "instance.json").write_text(json.dumps({"port": port}))
-            stage.rename(root / name)
+        port = register_instance(root, stage, name, port, device.deadline)
     return {"name": name, "serial": f"127.0.0.1:{port}"}
 
 

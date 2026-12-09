@@ -117,9 +117,21 @@ def start_client(device, cmd, env, directory, placement, headless, video_size, *
     return subprocess.Popen(launch_cmd, env=env, stdout=sys.stderr), slot
 
 
+def _helper_digest(*paths):
+    digest = hashlib.sha256()
+    for path in paths:
+        digest.update(path.name.encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()[:16]
+
+
 def window_helper():
-    source = Path(__file__).resolve().parent / "mac/windowctl.m"
-    name = "windowctl-" + hashlib.sha256(source.read_bytes()).hexdigest()[:16]
+    root = Path(__file__).resolve().parent
+    source = root / "mac/windowctl.m"
+    header = root / "mac/pasteboard.h"
+    name = "windowctl-" + _helper_digest(source, header)
     binary = LOCAL / "tools" / name
     if not binary.is_file():
         binary.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
@@ -132,15 +144,20 @@ def window_helper():
 
 
 def menubar_helper():
-    source = Path(__file__).resolve().parent / "mac/menubar.m"
-    name = "menubar-" + hashlib.sha256(source.read_bytes()).hexdigest()[:16]
+    root = Path(__file__).resolve().parent
+    source = root / "mac/menubar.m"
+    header = root / "mac/pasteboard.h"
+    plist = root / "mac/menubar-Info.plist"
+    name = "menubar-" + _helper_digest(source, header, plist)
     binary = LOCAL / "tools" / name
     if not binary.is_file():
         binary.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
         with tempfile.TemporaryDirectory(dir=binary.parent) as tmp:
             compiled = Path(tmp) / name
             subprocess.run(["xcrun", "clang", "-fobjc-arc", "-framework", "AppKit", "-framework",
-                            "ApplicationServices", "-framework", "Carbon", source, "-o", compiled],
+                            "ApplicationServices", "-framework", "Carbon",
+                            f"-Wl,-sectcreate,__TEXT,__info_plist,{plist}",
+                            source, "-o", compiled],
                            check=True, timeout=30)
             os.replace(compiled, binary)
     return binary
