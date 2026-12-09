@@ -1,21 +1,21 @@
 # cuttlefish-mac
 
-**Run Android 16 ARM64 apps as separate native-feeling macOS windows on Apple Silicon — powered by Meta Cuttlefish & Hypervisor.framework (HVF), with zero Android Studio dependency.**
+**Run Android 16 (ARM64) apps as separate macOS windows on Apple Silicon — AOSP Cuttlefish images on Meta's QEMU 9.2.3 port with Hypervisor.framework (HVF). No Android Studio required.**
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.2">Download Preview (v0.1.0-mac-preview.2)</a> · <a href="#quick-start-one-command">Quick Start</a>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.2">Source Preview (v0.1.0-mac-preview.2)</a> · <a href="#quick-start">Quick Start</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/zhaoawd/cuttlefish-mac/actions/workflows/tests.yml"><img src="https://github.com/zhaoawd/cuttlefish-mac/actions/workflows/tests.yml/badge.svg" alt="Host unit tests"></a>
   <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.2"><img src="https://img.shields.io/badge/release-v0.1.0--mac--preview.2-blue" alt="Preview Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License"></a>
-  <img src="https://img.shields.io/badge/platform-Apple%20Silicon%20(M1%E2%80%93M4)-black" alt="Apple Silicon">
+  <img src="https://img.shields.io/badge/platform-macOS%20on%20Apple%20Silicon-black" alt="macOS on Apple Silicon">
 </p>
 
-![Three Android 16 apps running side by side as independent macOS windows](docs/assets/mac-multi-window.png)
+![Settings, Clock and Files from Android 16 running side by side as independent macOS windows](docs/assets/mac-multi-window.png)
 
-> Inspired by Meta's [*Cuttlefish on Mac*](https://engineering.fb.com/2026/11/13/android/cuttlefish-on-mac/) engineering post — turned into a batteries-included personal Mac launcher, multi-window desktop workflow, CLI/HTTP automation harness, and optional LAN shared-device gateway.
+> Inspired by Meta's [*Cuttlefish on Mac*](https://engineering.fb.com/2026/11/13/android/cuttlefish-on-mac/) engineering post, and packaged as a personal Mac launcher with a multi-window desktop workflow, a CLI/HTTP automation harness, and an optional LAN shared-device gateway.
 
 ---
 
@@ -27,59 +27,61 @@
 
 ---
 
-## Why cuttlefish-mac?
+## Is it for you?
 
-| Capability | `cuttlefish-mac` | Android Studio Emulator |
-| --- | --- | --- |
-| **Zero Android Studio required** | Yes (Meta QEMU 9.2.3 + HVF + Python CLI) | Requires full SDK / Emulator stack |
-| **Separate macOS window per Android app** | Yes (`--app-windows` via virtual displays + `scrcpy 5.0.1`) | Single phone frame only |
-| **Menu bar launcher (`Cuttlefish.app`)** | Native AppKit `.app` bundle with start/stop/app picker | External IDE / AVD Manager |
-| **Native macOS IME / CJK & Emoji input** | Global shortcut **`⌃⌥I`** with lossless clipboard restore | Limited ADB / emulator IME bridging |
-| **Minimize auto-throttling & sleep/wake** | Auto-pauses minimized encoder; verified 147s M1 Deep Idle wake | Always-on unless manually paused |
-| **Fast clones, offline & live VM snapshots** | APFS CoW clones + QCOW2 internal live snapshots (`savevm`) | AVD snapshots |
-| **Automation & team sharing** | Local CLI + HTTP/WebSocket API + Go WebRTC LAN gateway | ADB only |
+**cuttlefish-mac fits if you want to:**
+
+- Put individual Android apps in their own resizable macOS windows, next to your other Mac apps (`--app-windows`: one Android virtual display per app, shown through `scrcpy 5.0.1`).
+- Avoid installing Android Studio or the SDK emulator package — the stack is a Python CLI, a locally built Meta QEMU 9.2.3, and a public Android CI image.
+- Start devices and open apps from a menu bar app (`Cuttlefish.app`).
+- Type Chinese, other CJK text, or Emoji through a native macOS input box (`⌃⌥I`).
+- Script the device through a local CLI or a Bearer-token HTTP/WebSocket API.
+
+**The Android Studio Emulator is a better fit if you need** Google Play / GMS images, host-GPU-accelerated graphics, or tight IDE integration. cuttlefish-mac uses an AOSP `userdebug` image with SwiftShader software rendering (see [Known Limits](#known-limits--scope)).
 
 ---
 
 ## Highlights
 
-- **Apple M1–M4 compatible**: Automatically lists both high (`4010000000.pcie`, M2/M3/M4) and low (`3f000000.pcie`, M1 36-bit IPA) PCIe ECAM boot devices so the same assembled image boots out of the box across all Apple Silicon chips.
-- **17-second boot on Apple M1**: Direct QEMU/HVF boot (4 vCPU, 3072 MiB RAM, F2FS userdata, compressed QCOW2 backing + CoW overlay).
-- **Multi-window performance**: Verified **≥ 35 fps per window** across 3 concurrent 720×1280 scrolling windows in `--app-windows` mode (see [PERFORMANCE.md](PERFORMANCE.md)).
-- **Resilient desktop lifecycle**:
-  - Automatic pause/resume when windows are minimized or screen is locked.
-  - Automatic ADB restart & window slot recovery on disconnects.
-  - Verified **147-second hardware Deep Idle sleep & wake** on Apple M1 with zero VM reboot or window drop.
-- **Lossless `⌃⌥I` quick paste**: Native macOS input box for Chinese/CJK/Emoji that snapshots and restores rich pasteboard items (text, RTF, PNG/TIFF images, file URLs) automatically.
+- **Handles both PCIe layouts Apple Silicon hosts expose**: the boot config lists both the high (`4010000000.pcie`) and the low (`3f000000.pcie`) PCIe ECAM controller. QEMU falls back to the low address when HVF only offers a 36-bit guest physical address (IPA) space, as on Apple M1, so the same assembled image boots on both kinds of host. Verified on Apple M1 and Apple M5 Pro; M2–M4 reports are still wanted.
+- **17-second first boot on Apple M1** (one recorded run): direct QEMU/HVF boot with 4 vCPU, 3072 MiB RAM, F2FS userdata, and a compressed QCOW2 base image plus a copy-on-write overlay.
+- **Three windows at ≥ 30 fps**: on an Apple M5 Pro (`Mac17,9`), three visible, non-overlapping 720×1280 windows scrolling a fixed list were sampled every second for 4 × 120 s. All 1,440 per-window seconds reached 30 fps; the lowest was 34 fps (VP8, SwiftShader). See [PERFORMANCE.md](PERFORMANCE.md).
+- **Desktop lifecycle**:
+  - Minimizing a window pauses its guest encoder; restoring or focusing it resumes. Encoders also pause while the screen is locked.
+  - Detached windows (`window open --detach`, or windows opened from the menu bar) restart ADB and reconnect in their original display slot after an ADB disconnect.
+  - Host sleep tested on Apple M1: after 147 s of `Deep Idle`, the QEMU, window, and menu bar processes kept their PIDs, Android's `boot_id` was unchanged, and the window resumed with 0 reconnects.
+- **`⌃⌥I` paste helper**: a global hotkey opens a native macOS input box and sends the text to the focused Android window. Your clipboard is snapshotted and restored afterwards, including rich text, images, and file references.
 
 ---
 
-## Quick Start (One Command)
+## Quick Start
 
-### Prerequisites (Apple Silicon Mac)
-- macOS on **Apple Silicon** (M1 / M2 / M3 / M4)
+### Prerequisites
+
+- macOS on **Apple Silicon** (tested on M1 and M5 Pro)
 - **Homebrew**, **Xcode Command Line Tools** (`xcode-select --install`), and **Python ≥ 3.12** (`brew install python`)
-- At least **10 GiB** free disk space (~4.1 GiB during build; ~2.0 GiB steady state after build cleanup)
+- At least **10 GiB** free disk space (`setup` checks this)
 
-### 1. Clone & One-Command Setup
+### 1. Clone and set up
 
 ```sh
 git clone https://github.com/zhaoawd/cuttlefish-mac.git
 cd cuttlefish-mac
 
-# Installs missing adb/scrcpy/lz4 & QEMU build deps, compiles Meta QEMU 9.2.3,
-# shallow-clones AOSP avb/mkbootimg (<1 MiB), downloads & verifies Android 16 CI build 14781626,
-# assembles `my-phone`, and installs ~/Applications/Cuttlefish.app
+# Installs missing adb/scrcpy/lz4 and QEMU build deps, builds Meta QEMU 9.2.3,
+# shallow-clones AOSP avb/mkbootimg (<1 MiB), downloads and verifies Android 16 CI build 14781626,
+# assembles the `my-phone` instance, and installs ~/Applications/Cuttlefish.app
 python3 -B cfctl.py setup --install-deps --build-qemu --download-image --name my-phone --install-app --strict
 ```
 
-> **What to expect on first run (measured on Apple M1, 16 GiB RAM, Python 3.14):**
-> Total download **~1.05 GiB** (mostly the 997.8 MiB Android 16 CI ZIP) · Total wall time **~8 minutes** (including ~3 min QEMU compilation) · All steps are **idempotent** and reuse cached/built artifacts on re-runs.
+> **What to expect (Apple M1, 16 GiB RAM, macOS 27.0, Python 3.14.4):** about **1 GiB** of downloads (mostly the 997.8 MiB Android image ZIP) and about **8 minutes** in total, ~3 minutes of which is configuring and compiling QEMU. These numbers come from running the same steps one at a time on a fresh clone, before they were combined into `setup`.
+>
+> **Re-running:** the downloaded image and the built QEMU are verified and reused. `--name` will not overwrite an existing instance, so on a later run pick a new name, or omit `--download-image --name …` to only check or repair dependencies.
 
-### 2. Launch via Menu Bar App or CLI
+### 2. Launch from the menu bar or the CLI
 
-- **Menu bar app**: Open `~/Applications/Cuttlefish.app` from Finder or Spotlight → click the Cuttlefish icon → **Start Android (App Windows)** → pick **Settings** under **Open App**.
-  *(If you use Thaw / Ice / Bartender, expand the hidden menu bar section on first launch.)*
+- **Menu bar app**: open `~/Applications/Cuttlefish.app` from Finder or Spotlight → click the **Cuttlefish** menu bar item → **启动 Android（仅离线独立窗口）** (start, app windows, offline) or **启动 Android（独立窗口 + 外网）** (with outbound network) → when the device is ready, choose **Settings** under **打开应用** (Open App).
+  *The menu is currently Chinese-only. If you use Thaw / Ice / Bartender, expand the hidden menu bar section on first launch.*
 - **CLI**:
 
 ```sh
@@ -97,44 +99,46 @@ python3 -B cfctl.py --device my-phone device stop
 
 | Command | Description |
 | --- | --- |
-| `cfctl.py setup --check-only` | Inspect environment and print missing dependency remediations |
+| `cfctl.py setup --check-only` | Inspect the environment and print fixes for missing dependencies |
 | `cfctl.py device list` | List all instances, ports, QEMU and ADB states |
-| `cfctl.py --device my-phone device start [--app-windows] [--network]` | Boot instance (default: Cocoa full screen; `--app-windows`: headless + per-app windows) |
-| `cfctl.py --device my-phone window list` | List launchable installed packages |
+| `cfctl.py --device my-phone device start [--app-windows] [--network]` | Boot an instance (default: one Cocoa window with the full screen; `--app-windows`: headless QEMU + per-app windows) |
+| `cfctl.py --device my-phone window list` | List installed packages that have a launchable activity |
 | `cfctl.py --device my-phone window open -d [--audio] [--video-codec h264\|vp8] PKG` | Open or focus an independent macOS window for `PKG` |
-| `cfctl.py --device my-phone window paste PKG [--text '...']` | Send CJK/Unicode/Emoji via native macOS prompt (or `⌃⌥I` hotkey) |
+| `cfctl.py --device my-phone window paste PKG [--text '...']` | Send CJK / Unicode / Emoji text, from a native macOS input box or `--text` (same as `⌃⌥I`) |
 | `cfctl.py --device my-phone app install [--launch] app.apk` | Install single or split APKs |
 | `cfctl.py --device my-phone ui tree / click / set-text` | UI Automator inspection and interaction |
-| `cfctl.py --device my-phone screen capture out.png` | Capture guest display PNG |
-| `cfctl.py --device my-phone device clone qa-1 --clean` | Create an isolated APFS CoW clone on its own ADB port |
-| `cfctl.py --device my-phone snapshot live-save / live-restore NAME` | Save/restore full running VM state (RAM + CPU + disks) |
+| `cfctl.py --device my-phone screen capture out.png` | Capture the guest display as PNG |
+| `cfctl.py --device my-phone device clone qa-1 --clean` | Create an isolated APFS copy-on-write clone on its own ADB port |
+| `cfctl.py --device my-phone snapshot live-save / live-restore NAME` | Save / restore the full running VM state (RAM + CPU + disks) |
 | `cfctl.py --device my-phone doctor` | Check disk space, ADB, serial echo, QMP status, and block devices |
-| `cfctl.py api serve --port 8765 [--ws-port 8766]` | Expose local Bearer-authenticated HTTP/WebSocket automation API |
+| `cfctl.py api serve --port 8765 [--ws-port 8766]` | Serve the local Bearer-authenticated HTTP/WebSocket automation API |
 
-Pass `--json` before any subcommand for machine-readable JSON output.
+Add `--json` right after `cfctl.py` (before the command group) for machine-readable JSON output.
 
 ---
 
 ## Also Included: LAN Shared Android Gateway (Linux ARM64 / KVM)
 
-In addition to the personal Mac edition, this repository includes a Go WebRTC shared gateway ([shared/README.md](shared/README.md)) that lets a team share a single persistent ARM64 KVM Cuttlefish device over HTTPS/WSS in the browser with exclusive control leases, waiting queue, session revocation, APK upload, and cold backup/restore.
+Besides the personal Mac edition, this repository includes a Go WebRTC gateway ([shared/README.md](shared/README.md)) that lets a team share one persistent ARM64 KVM Cuttlefish device in the browser over HTTPS/WSS, with exclusive control leases, a waiting queue, session revocation, APK upload, and cold backup/restore.
 
 ---
 
 ## Known Limits & Scope
 
-- **AOSP `userdebug` image (no Google Play / GMS)**: Default image is Android CI build `14781626` (`aosp_cf_arm64_only_phone-userdebug`).
-- **Software rendering (Guest SwiftShader)**: Great for productivity apps, UI development, and automated QA; not intended for heavy 3D gaming.
-- **Direct-boot peripherals**: Networking is loopback ADB by default (pass `--network` for SLIRP NAT/DNS). Telephony modem, Thread, camera, and Bluetooth are verified on full `launch_cvd` hosts rather than the minimal direct-boot path.
-- **First-time build**: Currently compiles Meta QEMU 9.2.3 locally once (~3 min on M1). Feedback and first-install timings on **M2 / M3 / M4** are very welcome via [First-Time Setup Report](https://github.com/zhaoawd/cuttlefish-mac/issues/new?template=setup_report.yml)!
+- **AOSP `userdebug` image, no Google Play / GMS**: the default image is Android CI build `14781626` (`aosp_cf_arm64_only_phone-userdebug`).
+- **Software rendering (SwiftShader in the guest)**: fine for everyday apps, UI development, and automated testing; the scrolling benchmarks above do not carry over to heavy 3D games.
+- **Direct-boot peripherals**: networking is loopback ADB only by default (`--network` adds SLIRP NAT/DNS). The telephony modem and Thread have no host backend in the direct-boot path, and camera and Bluetooth are not verified there; those are covered only by the full `launch_cvd` regression (see [docs/advanced.md](docs/advanced.md)).
+- **One-time QEMU build**: setup compiles Meta QEMU 9.2.3 locally (~3 min on M1).
+- **Hardware coverage**: first-install, boot, and sleep/wake are verified on Apple M1; windows and performance on Apple M5 Pro. If you try it on **M2 / M3 / M4**, please share your chip, macOS version, first-boot result, and step timings via the [First-Time Setup Report](https://github.com/zhaoawd/cuttlefish-mac/issues/new?template=setup_report.yml). If boot fails, attach `kernel.log` from the instance directory.
 
 ---
 
 ## Documentation
 
 - [README.zh-CN.md](README.zh-CN.md) — 简体中文说明
-- [docs/advanced.md](docs/advanced.md) — Full deep-dive: manual QEMU build, Recovery/Fastboot, Darwin `launch_cvd`, 274-repo AOSP sparse build, Linux ARM64/KVM hugepages, cross-host parity & hardware acceptance
-- [PERFORMANCE.md](PERFORMANCE.md) — Benchmarks: input latency (P50/P95), 3-window per-second FPS verification, WebRTC latency, CPU/RSS profiles
+- [docs/apple-silicon-android16-retrospective.zh-CN.md](docs/apple-silicon-android16-retrospective.zh-CN.md) — Retrospective (Chinese): the Apple M1 PCIe boot failure, first-install timings, sleep/wake, and multi-window measurements
+- [docs/advanced.md](docs/advanced.md) — Deep dive: manual QEMU build, Recovery/Fastboot, Darwin `launch_cvd`, 274-repo AOSP sparse build, Linux ARM64/KVM hugepages, cross-host parity & hardware acceptance
+- [PERFORMANCE.md](PERFORMANCE.md) — Benchmarks: input latency (P50/P95), 3-window per-second FPS, WebRTC latency, CPU/RSS profiles
 - [shared/README.md](shared/README.md) — Go WebRTC LAN shared-device gateway setup & operations
 - [TODO.md](TODO.md) & [TASKS.md](TASKS.md) — Roadmap, milestones, and verification logs
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Running unit tests (`python3 -B -m unittest discover -s tests -v`), hardware tests, and PR guidelines
