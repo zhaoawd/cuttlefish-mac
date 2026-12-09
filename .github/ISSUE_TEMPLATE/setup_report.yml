@@ -1,0 +1,44 @@
+name: First-Time Setup Report (M1/M2/M3/M4)
+description: Share your Apple Silicon first-install timing, compatibility, or friction points
+title: "[Setup Report]: "
+labels: ["beta-feedback"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We're actively collecting first-time install reports across Apple M1/M2/M3/M4 machines and macOS versions. Thanks for helping!
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Mac model, chip, RAM & macOS version
+      placeholder: "MacBook Pro M3 Max 36GB, macOS 15.4, Python 3.13.2"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Overall result
+      options:
+        - "Succeeded cleanly with one-command setup"
+        - "Succeeded after minor workaround"
+        - "Blocked / failed during setup or first boot"
+    validations:
+      required: true
+
+  - type: textarea
+    id: timings
+    attributes:
+      label: Approximate timings & observations
+      description: E.g. total setup time, QEMU build time, first boot time, multi-window smoothness, sleep/wake behavior.
+      placeholder: "Total setup ~6m, QEMU build ~1m50s, first boot 14s, 2 windows smooth..."
+    validations:
+      required: false
+
+  - type: textarea
+    id: friction
+    attributes:
+      label: Any friction points or suggestions?
+    validations:
+      required: false

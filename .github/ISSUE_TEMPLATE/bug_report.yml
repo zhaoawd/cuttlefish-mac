@@ -1,0 +1,43 @@
+name: Bug Report
+description: Report a bug or startup/window issue on Apple Silicon Mac or Linux
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Including `setup --check-only` and `doctor` output helps us reproduce and fix it much faster.
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware & OS
+      description: Chip (e.g. Apple M1/M2/M3/M4, 16 GiB RAM), macOS / Linux version, Python version
+      placeholder: "Apple M2 Pro 16GB, macOS 15.x, Python 3.13.x"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and exact steps/commands to reproduce.
+    validations:
+      required: true
+
+  - type: textarea
+    id: setup_check
+    attributes:
+      label: "`python3 -B cfctl.py setup --check-only` output"
+      render: json
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "`doctor` output / `qemu.log` / `kernel.log` tail (if applicable)"
+      description: For startup failures, paste the tail of `.local-cf/instances/<name>/kernel.log` and `qemu.log`.
+      render: shell
+    validations:
+      required: false
