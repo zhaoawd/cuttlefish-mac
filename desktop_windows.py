@@ -161,8 +161,13 @@ def window_helper():
 def _stable_app_path():
     parts = []
     seen = set()
+    tool_dirs = []
+    for name in ("scrcpy", "adb"):
+        binary = find_binary(name)
+        if binary:
+            tool_dirs.append(str(Path(binary).absolute().parent))
     sources = [str(Path(sys.executable).resolve().parent), str(Path(sys.executable).parent),
-               *HOMEBREW_BIN_DIRS, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+               *tool_dirs, *HOMEBREW_BIN_DIRS, "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
     for item in sources:
         if item and item not in seen:
             seen.add(item)

@@ -18,6 +18,16 @@ import setup_env
 
 
 class SetupTests(unittest.TestCase):
+    def test_finder_config_can_find_setup_scrcpy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "scrcpy"
+            binary.touch(mode=0o755)
+            with patch.dict(os.environ, {"PATH": tmp}):
+                config = desktop_windows._menubar_config("my-phone")
+            with patch.dict(os.environ, {"PATH": config["path"]}), patch.object(desktop_windows, "LOCAL", Path(tmp)):
+                client, _ = desktop_windows.scrcpy_client()
+            self.assertEqual(client, str(binary))
+
     def test_setup_is_local_only_in_http_api(self):
         with self.assertRaises(RequestError):
             api_command({"args": ["setup", "--check-only"]}, Path("."))
