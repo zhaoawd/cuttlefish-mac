@@ -2,6 +2,14 @@
 
 Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能评测见 [产品实施 TODO](TODO.md)。以下保留各项实验与验收记录。
 
+### 2026-12-11 `v0.1.0-mac-preview.3` 候选版（`4415284`）合并版一键首装与空 `HOME` 验收
+
+- 在 Apple M5 Pro（macOS 27.2、Python 3.14.5）上从提交 `4415284` 的 `git archive` 干净目录执行合并版单命令 `python3 -B cfctl.py --json setup --install-deps --build-qemu --download-image --name my-phone --install-app --app-dir <tmp>/Applications --strict`：
+  - 首轮验收捕获阻断 Bug：macOS `patch 2.0-12u11-Apple` 对未打补丁的 QEMU 源码执行 `patch -p1 --dry-run -R -s` 时会向 `/dev/tty` 询问 `Unreversed (or previously applied) patch detected! Ignore -R? [y]` 并阻塞卡死。修复为 [setup_env.py](setup_env.py) 的 `apply_patch_file()`（使用 `-f`/`-N`/`-i`、`stdin=DEVNULL` 与显式 `timeout`）并补跑真实 `patch` 的非交互/幂等/冲突单测（提交 `4415284`）。
+  - 修复后在干净导出目录完整跑通合并版单命令，退出码 `0`、`stdout` 纯净 JSON，`Cuttlefish.app` 绑定 `"device": "my-phone"`，`device list` 仅列 `["my-phone"]`。总计 **200.91s（3m21s）**（`scrcpy`/`ninja`/`pkgconf`/`glib` 在前次中断轮次中已安装，该步约 72s 未计入本轮）：QEMU 拉取与打补丁 `7.7s`、配置 `27.7s`、编译安装（`-j15`）`33.7s`、下载并校验构建 `14781626`（997.8 MiB）`85.0s`、浅克隆 AOSP `avb`/`mkbootimg` `3.1s`、组装 `my-phone` 并逐字节校验 `Images are identical.` `41.9s`、编译并安装 `windowctl`/`Cuttlefish.app` `1.0s`。
+  - 全程 0.5s 轮询磁盘空间记录：卷可用空间最大降幅 **13.764 GiB**（出现在 `199.68s` 的 `qemu-img compare` 时刻），`.local-cf` 峰值实际分配块 **13.776 GiB**，完成后回落至 **2.706 GiB**。据此将 `setup_env.py` 磁盘预检阈值从 `10 GiB` 上调至 `16 GiB` 并在构建/下载/组装前提前阻断。
+  - 首启、独立窗口交互、关机与空 `$HOME` ADB 授权实测：停掉本机 `adb` 守护进程并用空目录作为 `$HOME` 重置干净写入层，执行 `device start --app-windows` 在无 Cocoa 窗口下零人工干预自动生成 `~/.android/adbkey.pub` 并直连（首次开机 `21.72s`，常驻 `adb` 轮次 `20.44s`）；`doctor` 全绿（`0.17s`）；`window open --detach com.android.settings`（`0.64s`，`state=visible`、`placement=left`、虚拟显示器 `Display #2`）完成滑动输入、708 KiB 截屏与 `/data/local/tmp` 标记读写验证；随后 `window close`（`0.09s`）与 `device stop`（`3.22s`，`qemu=false`、`owns_port=false`）全部通过。
+
 ### 2026-12-09 Apple M1 外部首装验证与一键 Beta 引导
 
 - 在另一台 Apple M1（16 GiB RAM、macOS 27.0、Python 3.14.4、无全局 QEMU / `scrcpy` / `ninja` / `pkgconf`）上全新 `git clone` 走完完整首装路径：

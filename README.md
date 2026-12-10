@@ -3,12 +3,12 @@
 **Run Android 16 (ARM64) apps as separate macOS windows on Apple Silicon — AOSP Cuttlefish images on Meta's QEMU 9.2.3 port with Hypervisor.framework (HVF). No Android Studio required.**
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.2">Source Preview (v0.1.0-mac-preview.2)</a> · <a href="#quick-start">Quick Start</a>
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.3">Source Preview (v0.1.0-mac-preview.3)</a> · <a href="#quick-start">Quick Start</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/zhaoawd/cuttlefish-mac/actions/workflows/tests.yml"><img src="https://github.com/zhaoawd/cuttlefish-mac/actions/workflows/tests.yml/badge.svg" alt="Host unit tests"></a>
-  <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.2"><img src="https://img.shields.io/badge/release-v0.1.0--mac--preview.2-blue" alt="Preview Release"></a>
+  <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.3"><img src="https://img.shields.io/badge/release-v0.1.0--mac--preview.3-blue" alt="Preview Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-macOS%20on%20Apple%20Silicon-black" alt="macOS on Apple Silicon">
 </p>
@@ -60,7 +60,7 @@
 
 - macOS on **Apple Silicon** (tested on M1 and M5 Pro)
 - **Homebrew**, **Xcode Command Line Tools** (`xcode-select --install`), and **Python ≥ 3.12** (`brew install python`)
-- At least **10 GiB** free disk space (`setup` checks this)
+- At least **16 GiB** free disk space (`setup` checks this before building or assembling; measured assembly peak is ~13.8 GiB, dropping to ~2.7 GiB once finished)
 
 ### 1. Clone and set up
 
@@ -74,7 +74,9 @@ cd cuttlefish-mac
 python3 -B cfctl.py setup --install-deps --build-qemu --download-image --name my-phone --install-app --strict
 ```
 
-> **What to expect (Apple M1, 16 GiB RAM, macOS 27.0, Python 3.14.4):** about **1 GiB** of downloads (mostly the 997.8 MiB Android image ZIP) and about **8 minutes** in total, ~3 minutes of which is configuring and compiling QEMU. These numbers come from running the same steps one at a time on a fresh clone, before they were combined into `setup`.
+> **What to expect:**
+> - **Apple M1 (16 GiB RAM, macOS 27.0, Python 3.14.4):** about **1 GiB** of downloads (mostly the 997.8 MiB Android image ZIP) and about **8 minutes** in total (~3 minutes configuring and compiling QEMU), recorded by running the same steps one at a time on a fresh clone before they were combined into `setup`.
+> - **Apple M5 Pro (macOS 27.2, Python 3.14.5):** the combined one-command `setup` above ran end-to-end in **3 minutes 21 seconds** (with Homebrew formulae already present; QEMU fetch/configure/build took 69 s, image download 85 s, assembly + verify 42 s), peaking at **13.8 GiB** temporary disk use and settling at **2.7 GiB**.
 >
 > **Re-running:** the downloaded image and the built QEMU are verified and reused. `--name` will not overwrite an existing instance, so on a later run pick a new name, or omit `--download-image --name …` to only check or repair dependencies.
 

@@ -643,3 +643,34 @@ class SetupTests(unittest.TestCase):
             target.write_text("unrelated\n", encoding="utf-8")
             with self.assertRaises(subprocess.CalledProcessError):
                 setup_env.apply_patch_file(patch_bin, src, patch_file, timeout=5)
+
+    def test_setup_blocks_build_and_download_early_when_disk_below_16gib(self):
+        import shutil
+        low_usage = shutil._ntuple_diskusage(100 * 1024 ** 3, 88 * 1024 ** 3, 12 * 1024 ** 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Path(tmp) / "instances"
+            with patch.dict(os.environ, CF_INSTANCE_HOME=str(store)), \
+                    patch.object(setup_env.sys, "platform", "darwin"), \
+                    patch("setup_env.shutil.disk_usage", return_value=low_usage), \
+                    patch("setup_env.build_meta_qemu") as build_qemu, \
+                    patch("setup_env.download_guest_image") as dl_img, \
+                    patch("setup_env.prepare") as prep:
+                with self.assertRaisesRegex(RuntimeError, "16 GiB"):
+                    cfctl.execute(cfctl.parser().parse_args([
+                        "setup", "--build-qemu", "--download-image", "--name", "my-phone"
+                    ]))
+                build_qemu.assert_not_called()
+                dl_img.assert_not_called()
+                prep.assert_not_called()
+
+                # --check-only still returns a structured report flagging disk.ok=False
+                with patch("setup_env.check_brew", return_value={"supported": True, "ok": True, "path": "/opt/homebrew/bin/brew"}), \
+                        patch("setup_env.check_qemu", return_value={"ok": True}), \
+                        patch("setup_env.check_adb", return_value={"ok": True}), \
+                        patch("setup_env.check_scrcpy", return_value={"ok": True}), \
+                        patch("setup_env.check_lz4", return_value={"ok": True}), \
+                        patch("setup_env.devices", return_value={}):
+                    report = cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only"]))
+                self.assertFalse(report["checks"]["disk"]["ok"])
+                self.assertEqual(report["checks"]["disk"]["min_free_bytes"], 16 * 1024 ** 3)
+                self.assertTrue(any("16 GiB" in issue for issue in report["issues"]))

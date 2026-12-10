@@ -3,12 +3,12 @@
 **在 Apple Silicon Mac 上把 Android 16（ARM64）应用分别放进独立的 macOS 窗口——基于 AOSP Cuttlefish 镜像、Meta 移植的 QEMU 9.2.3 与 Hypervisor.framework（HVF），无需安装 Android Studio。**
 
 <p align="center">
-  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.2">源码预览版（v0.1.0-mac-preview.2）</a> · <a href="#快速开始">快速开始</a>
+  <a href="README.md">English</a> · <strong>简体中文</strong> · <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.3">源码预览版（v0.1.0-mac-preview.3）</a> · <a href="#快速开始">快速开始</a>
 </p>
 
 <p align="center">
   <a href="https://github.com/zhaoawd/cuttlefish-mac/actions/workflows/tests.yml"><img src="https://github.com/zhaoawd/cuttlefish-mac/actions/workflows/tests.yml/badge.svg" alt="Host unit tests"></a>
-  <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.2"><img src="https://img.shields.io/badge/release-v0.1.0--mac--preview.2-blue" alt="Preview Release"></a>
+  <a href="https://github.com/zhaoawd/cuttlefish-mac/releases/tag/v0.1.0-mac-preview.3"><img src="https://img.shields.io/badge/release-v0.1.0--mac--preview.3-blue" alt="Preview Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-macOS%20on%20Apple%20Silicon-black" alt="macOS on Apple Silicon">
 </p>
@@ -60,7 +60,7 @@
 
 - **Apple Silicon Mac**（已在 M1 与 M5 Pro 上测试）
 - 已安装 **Homebrew**、**Xcode Command Line Tools**（`xcode-select --install`）与 **Python ≥ 3.12**（`brew install python`）
-- 至少 **10 GiB** 可用磁盘空间（`setup` 会检查）
+- 至少 **16 GiB** 可用磁盘空间（`setup` 会在构建或组装前检查；实测组装峰值约 13.8 GiB，完成后回落至约 2.7 GiB）
 
 ### 1. 克隆仓库并完成首装
 
@@ -74,7 +74,9 @@ cd cuttlefish-mac
 python3 -B cfctl.py setup --install-deps --build-qemu --download-image --name my-phone --install-app --strict
 ```
 
-> **预期耗时（Apple M1、16 GiB 内存、macOS 27.0、Python 3.14.4）**：下载约 **1 GiB**（主要是 997.8 MiB 的 Android 镜像 ZIP），总计约 **8 分钟**，其中 QEMU 配置与编译约 3 分钟。这组数据来自在全新克隆上逐步执行相同步骤的记录，当时这些步骤尚未合并进 `setup`。
+> **预期耗时与空间：**
+> - **Apple M1（16 GiB 内存、macOS 27.0、Python 3.14.4）**：下载约 **1 GiB**（主要是 997.8 MiB 的 Android 镜像 ZIP），总计约 **8 分钟**（其中 QEMU 配置与编译约 3 分钟）；这组数据来自在全新克隆上逐步执行相同步骤的记录，当时尚未合并进 `setup`。
+> - **Apple M5 Pro（macOS 27.2、Python 3.14.5）**：上述合并版单命令完整执行耗时 **3 分 21 秒**（Homebrew 依赖已就绪；QEMU 拉取/配置/编译 69 秒、镜像下载 85 秒、组装校验 42 秒），组装峰值占用 **13.8 GiB**，完成后稳态 **2.7 GiB**。
 >
 > **重复执行**：已下载的镜像和已编译的 QEMU 会校验后复用。`--name` 不会覆盖已有实例，再次执行时请换一个实例名；只想检查或修复依赖时，去掉 `--download-image --name …` 即可。
 

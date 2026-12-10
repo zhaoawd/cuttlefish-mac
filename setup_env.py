@@ -21,7 +21,8 @@ from instance_store import BUILTINS, LOCAL, devices, home, register_instance, va
 from phone import QEMU, ROOT, disk_directory, persistent_disk
 from prepare_phone import prepare
 
-MIN_FREE_BYTES = 10 * 1024 ** 3
+MIN_FREE_GIB = 16
+MIN_FREE_BYTES = MIN_FREE_GIB * 1024 ** 3
 BREW_INSTALL_URL = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
 SCRCPY_RELEASE_URL = "https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/macos.md"
 QEMU_REPO = "https://github.com/facebookincubator/qemu-wearables.git"
@@ -543,6 +544,13 @@ def _build_next_steps(remediations, helpers, ready_instances):
     return steps
 
 
+def _nearest_existing_dir(path):
+    current = Path(path).resolve()
+    while not current.exists() and current.parent != current:
+        current = current.parent
+    return current
+
+
 def run_setup(args):
     install_deps = bool(getattr(args, "install_deps", False))
     build_qemu_flag = bool(getattr(args, "build_qemu", False))
@@ -590,6 +598,23 @@ def run_setup(args):
     if not py_ok:
         issues.append(f"Python 版本过低：{platform.python_version()}（需要 >= 3.12）")
 
+    probe_dir = LOCAL if LOCAL.exists() else ROOT
+    pre_free_bytes = shutil.disk_usage(probe_dir).free
+    disk_ok = pre_free_bytes >= MIN_FREE_BYTES
+    if (build_qemu_flag or image_requested) and not disk_ok:
+        raise RuntimeError(
+            f"可用磁盘空间不足 {MIN_FREE_GIB} GiB（{probe_dir} 当前仅 {pre_free_bytes // (1024 ** 3)} GiB），"
+            "首次构建与镜像组装峰值约需 14 GiB，请清理空间后重试"
+        )
+    if image_requested:
+        dest_probe = _nearest_existing_dir(dest)
+        dest_free_bytes = shutil.disk_usage(dest_probe).free
+        if dest_free_bytes < MIN_FREE_BYTES:
+            raise RuntimeError(
+                f"目标目录所在卷可用磁盘空间不足 {MIN_FREE_GIB} GiB（{dest_probe} 当前仅 "
+                f"{dest_free_bytes // (1024 ** 3)} GiB），请清理空间后重试"
+            )
+
     brew = check_brew()
     qemu = check_qemu()
     adb = check_adb()
@@ -614,12 +639,8 @@ def run_setup(args):
         issues.append(adb["error"])
     if sys.platform == "darwin" and not scrcpy["ok"]:
         issues.append(scrcpy["error"])
-
-    probe_dir = LOCAL if LOCAL.exists() else ROOT
-    free_bytes = shutil.disk_usage(probe_dir).free
-    disk_ok = free_bytes >= MIN_FREE_BYTES
     if not disk_ok:
-        issues.append(f"可用磁盘空间不足 10 GiB（当前 {free_bytes // (1024 ** 3)} GiB）")
+        issues.append(f"可用磁盘空间不足 {MIN_FREE_GIB} GiB（当前 {pre_free_bytes // (1024 ** 3)} GiB）")
 
     downloaded_image = None
     fetched_aosp_tools = None
@@ -674,6 +695,7 @@ def run_setup(args):
     if helpers.get("supported") and not helpers.get("ok"):
         issues.append(helpers["error"])
 
+    free_bytes = shutil.disk_usage(probe_dir).free
     checks = {
         "python": {"ok": py_ok, "version": platform.python_version()},
         "qemu": qemu,
@@ -681,7 +703,7 @@ def run_setup(args):
         "scrcpy": scrcpy,
         "lz4": lz4,
         "helpers": helpers,
-        "disk": {"ok": disk_ok, "free_bytes": free_bytes, "path": str(probe_dir)},
+        "disk": {"ok": disk_ok, "free_bytes": free_bytes, "min_free_bytes": MIN_FREE_BYTES, "path": str(probe_dir)},
     }
     if brew.get("supported"):
         checks["brew"] = brew
