@@ -425,9 +425,10 @@ class SetupTests(unittest.TestCase):
             guest_zip.write_bytes(b"zip")
             app_dir = root / "Applications"
 
-            def fake_prepare(src, aosp, dest, unpacker, qemu_img, sha256):
+            def fake_prepare(src, aosp, dest, unpacker, qemu_img, sha256, *, lz4_bin=None):
                 self.assertEqual(src, guest_zip)
                 self.assertEqual(sha256, setup_env.DEFAULT_GUEST_SHA256)
+                self.assertEqual(lz4_bin, "/lz4")
                 dest.mkdir(parents=True)
                 for fname in ("kernel", "initrd", "system.qcow2", "userdata-overlay.qcow2", "persistent.raw"):
                     (dest / fname).touch()
@@ -481,3 +482,130 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(stored_crc, zlib.crc32(hdr))
             # Partition payload written at LBA 2048+ (after first 1 MiB frp)
             self.assertIn(b"hello-gpt-partition", data)
+
+    def test_prepare_phone_find_lz4_and_prepare_use_resolved_binary(self):
+        import prepare_phone
+        from zipfile import ZipFile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            brew_bin = root / "brew-bin"
+            brew_bin.mkdir()
+            fake_lz4 = brew_bin / "lz4"
+            fake_lz4.write_text("#!/bin/sh\n")
+            fake_lz4.chmod(0o755)
+            with patch.object(prepare_phone.sys, "platform", "darwin"), \
+                    patch.object(prepare_phone, "HOMEBREW_BIN_DIRS", (str(brew_bin),)), \
+                    patch("prepare_phone.shutil.which", return_value=None):
+                self.assertEqual(prepare_phone.find_lz4(), str(fake_lz4))
+            with patch.object(prepare_phone.sys, "platform", "linux"), \
+                    patch.object(prepare_phone, "HOMEBREW_BIN_DIRS", (str(brew_bin),)), \
+                    patch("prepare_phone.shutil.which", return_value=None):
+                self.assertIsNone(prepare_phone.find_lz4())
+
+            # Verify prepare() passes explicit lz4_bin to subprocess.run without relying on PATH.
+            archive = root / "guest.zip"
+            with ZipFile(archive, "w") as zf:
+                for name in (*prepare_phone.SLOTTED, "super", "userdata"):
+                    zf.writestr(f"{name}.img", b"img")
+            aosp = root / "aosp"
+            avb_dir = aosp / "external/avb"
+            avb_dir.mkdir(parents=True)
+            (avb_dir / "avbtool.py").write_text(
+                "import io\n"
+                "class ImageHandler:\n"
+                "    def __init__(self, path, read_only=True):\n"
+                "        self._buf = io.BytesIO(b'x' * 512)\n"
+                "        self.image_size = 512\n"
+                "    def seek(self, pos): return self._buf.seek(pos)\n"
+                "    def tell(self): return self._buf.tell()\n"
+                "    def read(self, n): return self._buf.read(n)\n"
+            )
+            unpacker = aosp / "system/tools/mkbootimg/unpack_bootimg.py"
+            unpacker.parent.mkdir(parents=True)
+            unpacker.write_text("# stub\n")
+            qemu_img = root / "qemu-img"
+            qemu_img.touch()
+            dest = root / "out-phone"
+            lz4_cmds = []
+
+            def fake_subproc(cmd, **kwargs):
+                if cmd[0] == str(fake_lz4):
+                    lz4_cmds.append(cmd)
+                    kwargs["stdout"].write(b"ramdisk")
+                elif len(cmd) >= 2 and cmd[1] == unpacker:
+                    out_dir = Path(cmd[cmd.index("--out") + 1])
+                    out_dir.mkdir(parents=True, exist_ok=True)
+                    if out_dir.name == "boot":
+                        (out_dir / "kernel").write_bytes(b"kernel")
+                    elif out_dir.name == "vendor_boot":
+                        (out_dir / "vendor_ramdisk00").write_bytes(b"vram")
+                        (out_dir / "bootconfig").write_bytes(b"k=v\n")
+                    elif out_dir.name == "init_boot":
+                        (out_dir / "ramdisk").write_bytes(b"iram")
+                elif cmd[0] == qemu_img and cmd[1] == "convert":
+                    Path(cmd[-1]).write_bytes(b"qcow2")
+                elif cmd[0] == qemu_img and cmd[1] == "create":
+                    (Path(kwargs["cwd"]) / cmd[-1]).write_bytes(b"overlay")
+                return MagicMock(returncode=0)
+
+            with patch("prepare_phone.shutil.which", return_value=None), \
+                    patch("prepare_phone.subprocess.run", side_effect=fake_subproc), \
+                    patch.object(prepare_phone.sys, "path", list(prepare_phone.sys.path)), \
+                    patch.dict(prepare_phone.sys.modules):
+                prepare_phone.sys.modules.pop("avbtool", None)
+                prepare_phone.prepare(archive, aosp, dest, unpacker, qemu_img, lz4_bin=str(fake_lz4))
+            self.assertEqual(len(lz4_cmds), 2)
+            self.assertTrue(all(cmd[0] == str(fake_lz4) and cmd[1] == "-dc" for cmd in lz4_cmds))
+
+    def test_device_list_inspect_and_menubar_default_skip_missing_builtins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_orig = root / "missing-orig"
+            missing_rec = root / "missing-rec"
+            existing_rec = root / "existing-rec"
+            existing_rec.mkdir()
+            missing_cvd = root / "missing-cvd"
+            existing_cvd = root / "existing-cvd"
+            existing_cvd.mkdir()
+            store = root / "instances"
+            my_phone = store / "my-phone"
+            my_phone.mkdir(parents=True)
+            (my_phone / "instance.json").write_text(json.dumps({"port": 16523}))
+
+            fake_builtins = {"original": (missing_orig, 16521), "recovered": (missing_rec, 16522)}
+            with patch.dict(os.environ, CF_INSTANCE_HOME=str(store)), \
+                    patch("instance_store.BUILTINS", fake_builtins), \
+                    patch("cfctl.BUILTINS", fake_builtins), \
+                    patch("setup_env.BUILTINS", fake_builtins), \
+                    patch("desktop_windows.BUILTINS", fake_builtins), \
+                    patch("cfctl.run_directory", return_value=missing_cvd), \
+                    patch.object(cfctl.Device, "status", lambda self: {"name": self.name}):
+                # Explicit builtin access and port/name reservation remain intact.
+                self.assertEqual(cfctl.Device("original", 5).port, 16521)
+                self.assertEqual(cfctl.Device("recovered", 5).port, 16522)
+                self.assertIn("original", setup_env.devices())
+                # Display / inspection / default selection hide nonexistent builtins and CVD.
+                listed = [row["name"] for row in cfctl.execute(cfctl.parser().parse_args(["device", "list"]))]
+                self.assertEqual(listed, ["my-phone"])
+                inspected = [row["name"] for row in setup_env.inspect_instances()]
+                self.assertEqual(inspected, ["my-phone"])
+                self.assertEqual(desktop_windows._default_menubar_device(), "my-phone")
+
+            # When no instance exists at all, fallback is "my-phone" instead of ghost "original"/"recovered".
+            empty_store = root / "empty-instances"
+            with patch.dict(os.environ, CF_INSTANCE_HOME=str(empty_store)), \
+                    patch("instance_store.BUILTINS", fake_builtins), \
+                    patch("desktop_windows.BUILTINS", fake_builtins):
+                self.assertEqual(desktop_windows._default_menubar_device(), "my-phone")
+
+            # Existing builtin or CVD directories are still listed and selectable.
+            present_builtins = {"original": (missing_orig, 16521), "recovered": (existing_rec, 16522)}
+            with patch.dict(os.environ, CF_INSTANCE_HOME=str(store)), \
+                    patch("instance_store.BUILTINS", present_builtins), \
+                    patch("cfctl.BUILTINS", present_builtins), \
+                    patch("desktop_windows.BUILTINS", present_builtins), \
+                    patch("cfctl.run_directory", return_value=existing_cvd), \
+                    patch.object(cfctl.Device, "status", lambda self: {"name": self.name}):
+                listed = [row["name"] for row in cfctl.execute(cfctl.parser().parse_args(["device", "list"]))]
+                self.assertEqual(listed, ["recovered", "my-phone", cfctl.CVD_NAME])
+                self.assertEqual(desktop_windows._default_menubar_device(), "recovered")

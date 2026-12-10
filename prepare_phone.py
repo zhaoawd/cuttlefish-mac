@@ -16,6 +16,7 @@ import zlib
 
 
 ROOT = Path(__file__).resolve().parent
+HOMEBREW_BIN_DIRS = ("/opt/homebrew/bin", "/usr/local/bin")
 MIB = 1024 * 1024
 SECTOR = 512
 LINUX_DATA = uuid.UUID("0fc63daf-8483-4772-8e79-3d69d8477de4")
@@ -65,11 +66,24 @@ def write_disk(path, partitions):
         disk.write(entries + header(last, 1, last - 32))
 
 
-def prepare(archive, aosp, destination, unpacker, qemu_img, expected_sha256=None):
+def find_lz4():
+    found = shutil.which("lz4")
+    if found:
+        return found
+    if sys.platform == "darwin":
+        for directory in HOMEBREW_BIN_DIRS:
+            candidate = Path(directory) / "lz4"
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+    return None
+
+
+def prepare(archive, aosp, destination, unpacker, qemu_img, expected_sha256=None, *, lz4_bin=None):
     for path in (unpacker, aosp / "external/avb/avbtool.py", qemu_img):
         if not path.is_file():
             raise FileNotFoundError(f"缺少镜像准备工具 {path}")
-    if not shutil.which("lz4"):
+    lz4 = str(lz4_bin) if lz4_bin else find_lz4()
+    if not lz4:
         raise RuntimeError("缺少 lz4")
     digest = hashlib.sha256()
     with archive.open("rb") as stream:
@@ -116,7 +130,7 @@ def prepare(archive, aosp, destination, unpacker, qemu_img, expected_sha256=None
         shutil.copyfile(work / "boot/kernel", result / "kernel")
         with (result / "initrd").open("wb") as out:
             for ramdisk in ("vendor_boot/vendor_ramdisk00", "init_boot/ramdisk"):
-                subprocess.run(["lz4", "-dc", work / ramdisk], stdout=out, check=True)
+                subprocess.run([lz4, "-dc", work / ramdisk], stdout=out, check=True)
             config = ((work / "vendor_boot/bootconfig").read_bytes() +
                       (ROOT / "manifests/phone.bootconfig").read_bytes())
             config += bytes(-(out.tell() + len(config)) % 4)

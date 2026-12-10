@@ -13,7 +13,7 @@ import tempfile
 import threading
 import time
 
-from instance_store import LOCAL, devices, lock
+from instance_store import BUILTINS, LOCAL, devices, lock
 from phone import vm_headless, vm_running
 
 PACKAGE = r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)*"
@@ -186,10 +186,11 @@ def _default_menubar_device(existing_app=None):
                     return saved
             except (OSError, ValueError):
                 pass
-    known = devices()
+    known = {name: entry for name, entry in devices().items()
+             if name not in BUILTINS or entry[0].is_dir()}
     if "recovered" in known:
         return "recovered"
-    return next(iter(known), "original")
+    return next(iter(known), "my-phone")
 
 
 def _menubar_config(device_name=None, existing_app=None):

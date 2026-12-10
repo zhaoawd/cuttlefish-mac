@@ -17,7 +17,7 @@ from desktop_windows import (
     menubar_app,
     window_helper,
 )
-from instance_store import LOCAL, devices, home, register_instance, valid_name
+from instance_store import BUILTINS, LOCAL, devices, home, register_instance, valid_name
 from phone import QEMU, ROOT, disk_directory, persistent_disk
 from prepare_phone import prepare
 
@@ -161,6 +161,8 @@ def check_lz4():
 def inspect_instances():
     results = []
     for name, (directory, port) in devices().items():
+        if name in BUILTINS and not directory.is_dir():
+            continue
         ready = False
         if directory.is_dir():
             try:
@@ -626,6 +628,7 @@ def run_setup(args):
             fetched_aosp_tools = ensure_aosp_tools(aosp)
         unpacker = (args.unpack_bootimg or (aosp / "system/tools/mkbootimg/unpack_bootimg.py")).resolve()
         qemu_img = (QEMU / "qemu-img").resolve()
+        lz4_kwargs = {"lz4_bin": lz4["path"]} if lz4.get("path") else {}
         if args.name:
             name = valid_name(args.name)
             root = home()
@@ -635,7 +638,7 @@ def run_setup(args):
             root.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as tmp:
                 stage = Path(tmp) / "data"
-                prepare(archive, aosp, stage, unpacker, qemu_img, expected_sha256)
+                prepare(archive, aosp, stage, unpacker, qemu_img, expected_sha256, **lz4_kwargs)
                 port = register_instance(root, stage, name, args.port, time.monotonic() + args.timeout)
             prepared = {"name": name, "directory": str(dest), "serial": f"127.0.0.1:{port}"}
         else:
@@ -643,7 +646,7 @@ def run_setup(args):
             if dest.exists():
                 raise ValueError(f"目标目录已存在：{dest}")
             dest.parent.mkdir(parents=True, exist_ok=True)
-            prepare(archive, aosp, dest, unpacker, qemu_img, expected_sha256)
+            prepare(archive, aosp, dest, unpacker, qemu_img, expected_sha256, **lz4_kwargs)
             prepared = {"directory": str(dest)}
 
     instances = inspect_instances()

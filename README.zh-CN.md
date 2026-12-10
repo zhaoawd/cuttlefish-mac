@@ -50,7 +50,7 @@
   - 窗口最小化后挂起对应的来宾编码进程，恢复或聚焦时自动唤醒；锁屏期间同样挂起。
   - 后台窗口（`window open --detach` 或从菜单栏打开的窗口）在 ADB 断开后会自动重启 ADB，并在原显示槽位重连。
   - 已在 Apple M1 上测试整机睡眠：`Deep Idle` 147 秒后唤醒，QEMU、独立窗口与菜单栏三个进程 PID 不变，Android `boot_id` 不变，窗口恢复且重连次数为 0。
-- **`⌃⌥I` 快捷粘贴**：全局快捷键弹出 macOS 原生输入框，把文字发送到当前聚焦的 Android 窗口；发送前后按 `NSPasteboardItem` 快照并还原原剪贴板，包括富文本、图片和文件引用。
+- **`⌃⌥I` 快捷粘贴**：全局快捷键弹出 macOS 原生输入框，把文字发送到当前聚焦的 Android 窗口；已授予 macOS 辅助功能权限时会自动粘贴并按 `NSPasteboardItem` 快照还原原剪贴板（包括富文本、图片和文件引用），未授权时则会保留文本在剪贴板中并弹窗提示手动按 `⌘V`。
 
 ---
 
@@ -105,11 +105,11 @@ python3 -B cfctl.py --device my-phone device stop
 | `cfctl.py --device my-phone window list` | 列出有可启动 Activity 的已安装应用包名 |
 | `cfctl.py --device my-phone window open -d [--audio] [--video-codec h264\|vp8] 包名` | 为指定应用打开或聚焦独立窗口 |
 | `cfctl.py --device my-phone window paste 包名 [--text '...']` | 弹出原生输入框或用 `--text` 直接发送中文 / Emoji（与 `⌃⌥I` 相同） |
-| `cfctl.py --device my-phone app install [--launch] app.apk` | 安装单个或拆分 APK |
-| `cfctl.py --device my-phone ui tree / click / set-text` | UI Automator 控件树查询、点击与文本写入 |
+| `cfctl.py --device my-phone app install [--launch] app.apk` | 安装单个或拆分 APK（普通安装无需额外工具；`--launch` 需要本机 `aapt2` 或 `aapt`） |
+| `cfctl.py --device my-phone ui tree / click / set-text` | UI Automator 控件树查询、点击与文本写入（`set-text` 写入中文 / Emoji 需在来宾安装 `android/text/build.sh` 生成的 `text.apk`；`window paste` / `⌃⌥I` 无需此项） |
 | `cfctl.py --device my-phone screen capture out.png` | 截取来宾屏幕 PNG |
-| `cfctl.py --device my-phone device clone qa-1 --clean` | 创建使用独立 ADB 端口的 APFS 写时复制克隆实例 |
-| `cfctl.py --device my-phone snapshot live-save / live-restore 名称` | 保存 / 恢复运行中的整机状态（内存 + CPU + 磁盘） |
+| `cfctl.py --device my-phone device clone qa-1 --clean` | 创建使用独立 ADB 端口的干净 QCOW2 写时复制克隆实例（不含源实例已安装的应用和数据） |
+| `cfctl.py --device qa-1 snapshot live-save / live-restore 名称` | 保存 / 恢复运行中的整机状态（内存 + CPU + 磁盘）；需先启动 `device clone --clean` 创建的 QCOW2 实例（`setup` 默认使用 `persistent.raw`） |
 | `cfctl.py --device my-phone doctor` | 检查磁盘空间、ADB、串口回显、QMP 运行状态与块设备 |
 | `cfctl.py api serve --port 8765 [--ws-port 8766]` | 启动带 Bearer Token 认证的本机 HTTP / WebSocket 自动化接口 |
 

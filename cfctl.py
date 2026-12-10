@@ -471,7 +471,11 @@ def execute(args, *, artifacts=None, max_timeout=None):
         from setup_env import run_setup
         return run_setup(args)
     if args.group == "device" and args.action == "list":
-        return [Device(name, args.timeout).status() for name in dict.fromkeys((*devices(), CVD_NAME))]
+        names = [name for name, (directory, _) in devices().items()
+                 if name not in BUILTINS or directory.is_dir()]
+        if CVD_NAME not in names and run_directory().is_dir():
+            names.append(CVD_NAME)
+        return [Device(name, args.timeout).status() for name in names]
     if args.device is None:
         raise ValueError("请用 --device 指定实例")
     d = Device(args.device, args.timeout)

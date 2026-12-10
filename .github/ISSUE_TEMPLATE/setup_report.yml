@@ -37,6 +37,15 @@ body:
       required: false
 
   - type: textarea
+    id: goal
+    attributes:
+      label: What app or task did you try to run, and did you complete it?
+      description: Optional — helps us prioritize what to improve next (e.g. running a specific APK in a standalone window, UI automation, testing).
+      placeholder: "Tried installing my debug APK and opening it alongside Xcode — worked / got stuck at..."
+    validations:
+      required: false
+
+  - type: textarea
     id: friction
     attributes:
       label: Any friction points or suggestions?

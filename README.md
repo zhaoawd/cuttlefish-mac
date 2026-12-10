@@ -50,7 +50,7 @@
   - Minimizing a window pauses its guest encoder; restoring or focusing it resumes. Encoders also pause while the screen is locked.
   - Detached windows (`window open --detach`, or windows opened from the menu bar) restart ADB and reconnect in their original display slot after an ADB disconnect.
   - Host sleep tested on Apple M1: after 147 s of `Deep Idle`, the QEMU, window, and menu bar processes kept their PIDs, Android's `boot_id` was unchanged, and the window resumed with 0 reconnects.
-- **`⌃⌥I` paste helper**: a global hotkey opens a native macOS input box and sends the text to the focused Android window. Your clipboard is snapshotted and restored afterwards, including rich text, images, and file references.
+- **`⌃⌥I` paste helper**: a global hotkey opens a native macOS input box and sends the text to the focused Android window. When macOS Accessibility permission is granted for auto-paste, your clipboard is snapshotted and restored afterwards (including rich text, images, and file references); without that permission, the text stays on the clipboard and a dialog prompts you to press `⌘V` manually.
 
 ---
 
@@ -105,11 +105,11 @@ python3 -B cfctl.py --device my-phone device stop
 | `cfctl.py --device my-phone window list` | List installed packages that have a launchable activity |
 | `cfctl.py --device my-phone window open -d [--audio] [--video-codec h264\|vp8] PKG` | Open or focus an independent macOS window for `PKG` |
 | `cfctl.py --device my-phone window paste PKG [--text '...']` | Send CJK / Unicode / Emoji text, from a native macOS input box or `--text` (same as `⌃⌥I`) |
-| `cfctl.py --device my-phone app install [--launch] app.apk` | Install single or split APKs |
-| `cfctl.py --device my-phone ui tree / click / set-text` | UI Automator inspection and interaction |
+| `cfctl.py --device my-phone app install [--launch] app.apk` | Install single or split APKs (`--launch` requires local `aapt2` or `aapt`; plain `app install` does not) |
+| `cfctl.py --device my-phone ui tree / click / set-text` | UI Automator inspection and interaction (non-ASCII / Emoji `set-text` requires `text.apk` from `android/text/build.sh` in the guest; `window paste` / `⌃⌥I` does not) |
 | `cfctl.py --device my-phone screen capture out.png` | Capture the guest display as PNG |
-| `cfctl.py --device my-phone device clone qa-1 --clean` | Create an isolated APFS copy-on-write clone on its own ADB port |
-| `cfctl.py --device my-phone snapshot live-save / live-restore NAME` | Save / restore the full running VM state (RAM + CPU + disks) |
+| `cfctl.py --device my-phone device clone qa-1 --clean` | Create an isolated QCOW2 copy-on-write clone on its own ADB port (clean userdata without apps installed in `my-phone`) |
+| `cfctl.py --device qa-1 snapshot live-save / live-restore NAME` | Save / restore full running VM state (RAM + CPU + disks); start a clean QCOW2 clone such as `qa-1` first (`setup` creates a raw `persistent.raw` disk) |
 | `cfctl.py --device my-phone doctor` | Check disk space, ADB, serial echo, QMP status, and block devices |
 | `cfctl.py api serve --port 8765 [--ws-port 8766]` | Serve the local Bearer-authenticated HTTP/WebSocket automation API |
 
