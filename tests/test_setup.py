@@ -609,3 +609,37 @@ class SetupTests(unittest.TestCase):
                 listed = [row["name"] for row in cfctl.execute(cfctl.parser().parse_args(["device", "list"]))]
                 self.assertEqual(listed, ["recovered", "my-phone", cfctl.CVD_NAME])
                 self.assertEqual(desktop_windows._default_menubar_device(), "recovered")
+
+    def test_apply_patch_file_runs_real_patch_non_interactively_and_idempotently(self):
+        import shutil
+        import subprocess
+        patch_bin = shutil.which("patch")
+        if not patch_bin:
+            self.skipTest("需要系统 patch 命令")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            target = src / "hello.txt"
+            target.write_text("line1\nline2\nline3\n", encoding="utf-8")
+            patch_file = root / "change.patch"
+            patch_file.write_text(
+                "--- a/hello.txt\n"
+                "+++ b/hello.txt\n"
+                "@@ -1,3 +1,4 @@\n"
+                " line1\n"
+                "+inserted\n"
+                " line2\n"
+                " line3\n",
+                encoding="utf-8",
+            )
+            # First run on unpatched file must apply cleanly without interactive prompt/hang.
+            self.assertTrue(setup_env.apply_patch_file(patch_bin, src, patch_file, timeout=5))
+            self.assertEqual(target.read_text(encoding="utf-8"), "line1\ninserted\nline2\nline3\n")
+            # Second run on already-patched file must detect -R cleanly and skip.
+            self.assertFalse(setup_env.apply_patch_file(patch_bin, src, patch_file, timeout=5))
+            self.assertEqual(target.read_text(encoding="utf-8"), "line1\ninserted\nline2\nline3\n")
+            # Conflicting file must fail fast non-interactively rather than prompting.
+            target.write_text("unrelated\n", encoding="utf-8")
+            with self.assertRaises(subprocess.CalledProcessError):
+                setup_env.apply_patch_file(patch_bin, src, patch_file, timeout=5)

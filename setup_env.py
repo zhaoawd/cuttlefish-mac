@@ -392,6 +392,29 @@ def _missing_qemu_build_formulae():
     return missing
 
 
+def apply_patch_file(patch_bin, src, patch_file, timeout=60):
+    """非交互地检查并幂等应用补丁（避免 macOS/BSD patch 在 -R 时交互询问导致卡死）。"""
+    patch_arg = str(patch_file)
+    already = subprocess.run(
+        [patch_bin, "-d", str(src), "-p1", "--dry-run", "-R", "-s", "-f", "-i", patch_arg],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=timeout,
+    ).returncode == 0
+    if already:
+        return False
+    subprocess.run(
+        [patch_bin, "-d", str(src), "-p1", "-N", "-f", "-i", patch_arg],
+        stdin=subprocess.DEVNULL,
+        check=True,
+        stdout=sys.stderr,
+        stderr=sys.stderr,
+        timeout=timeout,
+    )
+    return True
+
+
 def build_meta_qemu(brew, install_deps=False, keep_build=False):
     if sys.platform != "darwin":
         raise ValueError("--build-qemu 仅支持 macOS")
@@ -458,22 +481,7 @@ def build_meta_qemu(brew, install_deps=False, keep_build=False):
         )
 
     if patch_file.is_file():
-        with patch_file.open("rb") as pf:
-            already = subprocess.run(
-                [patch_bin, "-d", str(src), "-p1", "--dry-run", "-R", "-s"],
-                stdin=pf,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            ).returncode == 0
-        if not already:
-            with patch_file.open("rb") as pf:
-                subprocess.run(
-                    [patch_bin, "-d", str(src), "-p1"],
-                    stdin=pf,
-                    check=True,
-                    stdout=sys.stderr,
-                    stderr=sys.stderr,
-                )
+        apply_patch_file(patch_bin, src, patch_file)
 
     shutil.rmtree(build, ignore_errors=True)
     build.mkdir(parents=True, exist_ok=True)
