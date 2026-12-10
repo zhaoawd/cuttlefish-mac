@@ -22,7 +22,8 @@ from phone import QEMU, ROOT, disk_directory, persistent_disk
 from prepare_phone import prepare
 
 MIN_FREE_GIB = 16
-MIN_FREE_BYTES = MIN_FREE_GIB * 1024 ** 3
+# 构建 14781626 的压缩包约为 997.8 MiB。
+GUEST_DOWNLOAD_GIB = 1
 BREW_INSTALL_URL = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
 SCRCPY_RELEASE_URL = "https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/macos.md"
 QEMU_REPO = "https://github.com/facebookincubator/qemu-wearables.git"
@@ -344,33 +345,47 @@ def download_guest_image(dest_dir=None, url=DEFAULT_GUEST_URL, filename=DEFAULT_
                 "bytes": target.stat().st_size,
             }
         print(f"[setup] 缓存镜像校验值不匹配（{actual}），重新下载...", file=sys.stderr, flush=True)
+    _require_disk_space(_check_disk(guest_dir, GUEST_DOWNLOAD_GIB), "下载镜像")
     curl_bin = find_binary("curl")
     if not curl_bin:
         raise RuntimeError("缺少 curl，无法自动下载 Android 镜像")
-    part = guest_dir / f".{filename}.part-{os.getpid()}-{int(time.time())}"
-    try:
+    part = guest_dir / f".{filename}.part"
+    resuming = part.is_file() and part.stat().st_size > 0
+    if resuming:
+        print(f"[setup] 继续断点下载 Android 16 CI 镜像（已下载 {part.stat().st_size // (1024 ** 2)} MiB）: {url}",
+              file=sys.stderr, flush=True)
+    else:
         print(f"[setup] 正在下载 Android 16 CI 镜像（构建 {DEFAULT_GUEST_BUILD}）: {url}",
               file=sys.stderr, flush=True)
+    cmd = [curl_bin, "-fL", "--retry", "2", "-o", str(part), url]
+    if resuming:
+        cmd[2:2] = ["-C", "-"]
+    proc = subprocess.run(cmd, stdout=sys.stderr, stderr=sys.stderr, timeout=1800)
+    if proc.returncode == 33 and resuming:
+        print("[setup] 服务器不支持断点续传或临时文件偏移无效，改为重新完整下载...", file=sys.stderr, flush=True)
+        part.unlink(missing_ok=True)
+        resuming = False
         proc = subprocess.run(
             [curl_bin, "-fL", "--retry", "2", "-o", str(part), url],
             stdout=sys.stderr,
             stderr=sys.stderr,
             timeout=1800,
         )
-        if proc.returncode != 0:
-            raise RuntimeError(f"下载 Android 镜像失败（curl 退出码 {proc.returncode}）")
-        actual = sha256_file(part)
-        if actual != expected:
-            raise ValueError(f"下载的镜像 SHA-256 不符：期望 {expected}，实际 {actual}")
-        part.replace(target)
-    except Exception:
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"下载 Android 镜像失败（curl 退出码 {proc.returncode}）；已保留未完成文件 {part}，再次运行可断点续传"
+        )
+    actual = sha256_file(part)
+    if actual != expected:
         part.unlink(missing_ok=True)
-        raise
+        raise ValueError(f"下载的镜像 SHA-256 不符：期望 {expected}，实际 {actual}")
+    part.replace(target)
     return target, {
         "path": str(target),
         "build": DEFAULT_GUEST_BUILD,
         "sha256": actual,
         "cached": False,
+        "resumed": resuming,
         "bytes": target.stat().st_size,
     }
 
@@ -416,10 +431,11 @@ def apply_patch_file(patch_bin, src, patch_file, timeout=60):
     return True
 
 
-def build_meta_qemu(brew, install_deps=False, keep_build=False):
+def build_meta_qemu(brew, install_deps=False, keep_build=False, *, current=None):
     if sys.platform != "darwin":
         raise ValueError("--build-qemu 仅支持 macOS")
-    current = check_qemu()
+    if current is None:
+        current = check_qemu()
     if current.get("ok"):
         return {
             "ok": True,
@@ -544,11 +560,21 @@ def _build_next_steps(remediations, helpers, ready_instances):
     return steps
 
 
-def _nearest_existing_dir(path):
+def _check_disk(path, min_gib=MIN_FREE_GIB):
     current = Path(path).resolve()
     while not current.exists() and current.parent != current:
         current = current.parent
-    return current
+    free = shutil.disk_usage(current).free
+    minimum = min_gib * 1024 ** 3
+    return {"ok": free >= minimum, "free_bytes": free, "min_free_bytes": minimum, "path": str(current)}
+
+
+def _require_disk_space(disk, operation):
+    if not disk["ok"]:
+        raise RuntimeError(
+            f"{operation}需要至少 {disk['min_free_bytes'] // 1024 ** 3} GiB 可用空间"
+            f"（{disk['path']} 当前仅 {disk['free_bytes'] // 1024 ** 3} GiB），请清理空间后重试"
+        )
 
 
 def run_setup(args):
@@ -598,25 +624,18 @@ def run_setup(args):
     if not py_ok:
         issues.append(f"Python 版本过低：{platform.python_version()}（需要 >= 3.12）")
 
-    probe_dir = LOCAL if LOCAL.exists() else ROOT
-    pre_free_bytes = shutil.disk_usage(probe_dir).free
-    disk_ok = pre_free_bytes >= MIN_FREE_BYTES
-    if (build_qemu_flag or image_requested) and not disk_ok:
-        raise RuntimeError(
-            f"可用磁盘空间不足 {MIN_FREE_GIB} GiB（{probe_dir} 当前仅 {pre_free_bytes // (1024 ** 3)} GiB），"
-            "首次构建与镜像组装峰值约需 14 GiB，请清理空间后重试"
-        )
+    qemu = check_qemu()
+    needs_build = build_qemu_flag and not qemu["ok"]
+    if needs_build:
+        disk = _check_disk(LOCAL)
+        _require_disk_space(disk, "构建 QEMU")
     if image_requested:
-        dest_probe = _nearest_existing_dir(dest)
-        dest_free_bytes = shutil.disk_usage(dest_probe).free
-        if dest_free_bytes < MIN_FREE_BYTES:
-            raise RuntimeError(
-                f"目标目录所在卷可用磁盘空间不足 {MIN_FREE_GIB} GiB（{dest_probe} 当前仅 "
-                f"{dest_free_bytes // (1024 ** 3)} GiB），请清理空间后重试"
-            )
+        disk = _check_disk(dest)
+        _require_disk_space(disk, "组装镜像")
+    elif not needs_build:
+        disk = _check_disk(LOCAL, 0 if build_qemu_flag else MIN_FREE_GIB)
 
     brew = check_brew()
-    qemu = check_qemu()
     adb = check_adb()
     scrcpy = check_scrcpy()
     lz4 = check_lz4()
@@ -630,7 +649,7 @@ def run_setup(args):
 
     qemu_build_info = None
     if build_qemu_flag:
-        qemu_build_info = build_meta_qemu(brew, install_deps=install_deps)
+        qemu_build_info = build_meta_qemu(brew, install_deps=install_deps, current=qemu)
         qemu = check_qemu()
 
     if not qemu["ok"]:
@@ -639,8 +658,8 @@ def run_setup(args):
         issues.append(adb["error"])
     if sys.platform == "darwin" and not scrcpy["ok"]:
         issues.append(scrcpy["error"])
-    if not disk_ok:
-        issues.append(f"可用磁盘空间不足 {MIN_FREE_GIB} GiB（当前 {pre_free_bytes // (1024 ** 3)} GiB）")
+    if not disk["ok"]:
+        issues.append(f"可用磁盘空间不足 {MIN_FREE_GIB} GiB（当前 {disk['free_bytes'] // 1024 ** 3} GiB）")
 
     downloaded_image = None
     fetched_aosp_tools = None
@@ -695,7 +714,6 @@ def run_setup(args):
     if helpers.get("supported") and not helpers.get("ok"):
         issues.append(helpers["error"])
 
-    free_bytes = shutil.disk_usage(probe_dir).free
     checks = {
         "python": {"ok": py_ok, "version": platform.python_version()},
         "qemu": qemu,
@@ -703,7 +721,7 @@ def run_setup(args):
         "scrcpy": scrcpy,
         "lz4": lz4,
         "helpers": helpers,
-        "disk": {"ok": disk_ok, "free_bytes": free_bytes, "min_free_bytes": MIN_FREE_BYTES, "path": str(probe_dir)},
+        "disk": disk,
     }
     if brew.get("supported"):
         checks["brew"] = brew

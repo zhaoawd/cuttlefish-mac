@@ -60,7 +60,7 @@
 
 - macOS on **Apple Silicon** (tested on M1 and M5 Pro)
 - **Homebrew**, **Xcode Command Line Tools** (`xcode-select --install`), and **Python ≥ 3.12** (`brew install python`)
-- At least **16 GiB** free disk space (`setup` checks this before building or assembling; measured assembly peak is ~13.8 GiB, dropping to ~2.7 GiB once finished)
+- Allow **16 GiB** free on the image destination volume and, if QEMU needs to be built, on the build volume. Downloading the pinned image requires **1 GiB** free on the cache volume. A verified cached ZIP can be reused.
 
 ### 1. Clone and set up
 
@@ -82,7 +82,7 @@ python3 -B cfctl.py setup --install-deps --build-qemu --download-image --name my
 
 ### 2. Launch from the menu bar or the CLI
 
-- **Menu bar app**: open `~/Applications/Cuttlefish.app` from Finder or Spotlight → click the **Cuttlefish** menu bar item → **启动 Android（仅离线独立窗口）** (start, app windows, offline) or **启动 Android（独立窗口 + 外网）** (with outbound network) → when the device is ready, choose **Settings** under **打开应用** (Open App).
+- **Menu bar app**: open `~/Applications/Cuttlefish.app` from Finder or Spotlight → click the **Cuttlefish** menu bar item → **启动 Android（仅离线独立窗口）** (start, app windows, offline) or **启动 Android（独立窗口 + 外网）** (with outbound network) → when the device is ready, choose **Settings** under **打开应用** (Open App) or install your own `.apk` files via **安装 APK…**.
   *The menu is currently Chinese-only. If you use Thaw / Ice / Bartender, expand the hidden menu bar section on first launch.*
 - **CLI**:
 

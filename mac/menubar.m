@@ -37,7 +37,7 @@ static NSString *mergedSearchPath(NSString *currentPath, NSString *extraPath) {
     return [entries componentsJoinedByString:@":"];
 }
 
-@interface CFMenubarController : NSObject <NSApplicationDelegate, NSMenuDelegate>
+@interface CFMenubarController : NSObject <NSApplicationDelegate, NSMenuDelegate, NSOpenSavePanelDelegate>
 @property(strong) NSStatusItem *statusItem;
 @property(strong) NSMenu *menu;
 @property(strong) dispatch_queue_t workerQueue;
@@ -403,6 +403,74 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
     });
 }
 
+- (BOOL)panel:(id)sender shouldEnableURL:(NSURL *)url {
+    (void)sender;
+    NSNumber *isDir = nil;
+    if ([url getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:nil] && isDir.boolValue) {
+        return YES;
+    }
+    return [url.pathExtension.lowercaseString isEqualToString:@"apk"];
+}
+
+- (void)installAPK:(id)sender {
+    (void)sender;
+    if (self.busyAction || !self.deviceOnline) return;
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.title = @"选择要安装的 APK";
+    panel.prompt = @"安装";
+    panel.canChooseFiles = YES;
+    panel.canChooseDirectories = NO;
+    panel.allowsMultipleSelection = YES;
+    panel.delegate = self;
+    [NSApp activateIgnoringOtherApps:YES];
+    if ([panel runModal] != NSModalResponseOK) return;
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+    for (NSURL *url in panel.URLs) {
+        if ([url.pathExtension.lowercaseString isEqualToString:@"apk"] && url.path.length > 0) {
+            [paths addObject:url.path];
+        }
+    }
+    if (paths.count == 0) {
+        NSAlert *alert = [NSAlert new];
+        alert.messageText = @"未选择有效的 APK 文件";
+        alert.informativeText = @"请选择一个或多个 .apk 文件。";
+        [NSApp activateIgnoringOtherApps:YES];
+        [alert runModal];
+        return;
+    }
+    NSMutableArray<NSString *> *args = [NSMutableArray arrayWithArray:@[@"app", @"install"]];
+    [args addObjectsFromArray:paths];
+    NSString *label = paths.count == 1
+        ? [NSString stringWithFormat:@"正在安装 %@…", paths.firstObject.lastPathComponent]
+        : [NSString stringWithFormat:@"正在安装 %lu 个 APK…", (unsigned long)paths.count];
+    self.busyAction = YES;
+    self.busyMessage = label;
+    [self updateStatusButton];
+    [self rebuildMenu];
+    dispatch_async(self.workerQueue, ^{
+        NSDictionary *res = [self runCfctlJSON:args timeout:180];
+        BOOL ok = [res[@"ok"] boolValue];
+        NSString *errMsg = ok ? nil : (res[@"error"] ?: @"APK 安装失败");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self.busyAction = NO;
+            self.busyMessage = nil;
+            [self refreshState];
+            NSAlert *alert = [NSAlert new];
+            if (ok) {
+                alert.messageText = @"APK 安装完成";
+                alert.informativeText = paths.count == 1
+                    ? [NSString stringWithFormat:@"已安装 %@，可在菜单栏「打开应用」中启动。", paths.firstObject.lastPathComponent]
+                    : [NSString stringWithFormat:@"已安装 %lu 个 APK 文件，可在菜单栏「打开应用」中启动。", (unsigned long)paths.count];
+            } else {
+                alert.messageText = @"APK 安装失败";
+                alert.informativeText = errMsg;
+            }
+            [NSApp activateIgnoringOtherApps:YES];
+            [alert runModal];
+        });
+    });
+}
+
 - (void)toggleAudio:(id)sender {
     (void)sender;
     self.audioEnabled = !self.audioEnabled;
@@ -536,6 +604,13 @@ static BOOL pasteStringToWindow(pid_t pid, NSString *title, NSString *text) {
         openSub.submenu = appsMenu;
         openSub.enabled = self.deviceOnline && !self.busyAction;
         [self.menu addItem:openSub];
+
+        NSMenuItem *installApkItem = [[NSMenuItem alloc] initWithTitle:@"安装 APK…"
+                                                                action:@selector(installAPK:)
+                                                         keyEquivalent:@""];
+        installApkItem.target = self;
+        installApkItem.enabled = self.deviceOnline && !self.busyAction;
+        [self.menu addItem:installApkItem];
 
         [self.menu addItem:[NSMenuItem separatorItem]];
         NSString *winHeader = [NSString stringWithFormat:@"已打开窗口 (%lu)", (unsigned long)self.openWindows.count];

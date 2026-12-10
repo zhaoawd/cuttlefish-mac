@@ -60,7 +60,7 @@
 
 - **Apple Silicon Mac**（已在 M1 与 M5 Pro 上测试）
 - 已安装 **Homebrew**、**Xcode Command Line Tools**（`xcode-select --install`）与 **Python ≥ 3.12**（`brew install python`）
-- 至少 **16 GiB** 可用磁盘空间（`setup` 会在构建或组装前检查；实测组装峰值约 13.8 GiB，完成后回落至约 2.7 GiB）
+- 镜像目标卷需有 **16 GiB** 可用空间。需要构建 QEMU 时，构建卷也需有 **16 GiB** 可用空间。下载指定版本的镜像时，缓存卷需有 **1 GiB** 可用空间；已有 ZIP 通过校验后可直接复用。
 
 ### 1. 克隆仓库并完成首装
 
@@ -82,7 +82,7 @@ python3 -B cfctl.py setup --install-deps --build-qemu --download-image --name my
 
 ### 2. 启动与日常使用
 
-- **菜单栏应用**：在 Finder / Spotlight 打开 `~/Applications/Cuttlefish.app` → 点击菜单栏中的 **Cuttlefish** → 选择「启动 Android（仅离线独立窗口）」，需要联网时选「启动 Android（独立窗口 + 外网）」→ 设备就绪后，在「打开应用」中选择设置。
+- **菜单栏应用**：在 Finder / Spotlight 打开 `~/Applications/Cuttlefish.app` → 点击菜单栏中的 **Cuttlefish** → 选择「启动 Android（仅离线独立窗口）」，需要联网时选「启动 Android（独立窗口 + 外网）」→ 设备就绪后，在「打开应用」中选择设置，或通过「安装 APK…」直接选择本地 `.apk` 安装。
   *如果使用 Thaw / Ice / Bartender 等菜单栏管理工具，首次启动时需展开隐藏区。*
 - **命令行**：
 

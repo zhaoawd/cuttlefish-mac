@@ -361,8 +361,14 @@ class SetupTests(unittest.TestCase):
 
             with patch("setup_env.find_binary", return_value="/usr/bin/curl"), \
                     patch("setup_env.subprocess.run", side_effect=fake_curl):
-                path1, info1 = setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
-                path2, info2 = setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
+                with patch("setup_env.shutil.disk_usage", return_value=MagicMock(free=1024 ** 3)) as usage:
+                    path1, info1 = setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
+                usage.assert_called_once_with(guest_dir.resolve())
+                with patch("setup_env.shutil.disk_usage", return_value=MagicMock(free=0)):
+                    path2, info2 = setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
+                    with self.assertRaisesRegex(RuntimeError, "下载镜像需要至少 1 GiB"):
+                        setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256="0" * 64)
+                self.assertEqual(path1.read_bytes(), payload)
             self.assertEqual(len(calls), 1)
             self.assertEqual(path1, path2)
             self.assertFalse(info1["cached"])
@@ -626,20 +632,20 @@ class SetupTests(unittest.TestCase):
             patch_file.write_text(
                 "--- a/hello.txt\n"
                 "+++ b/hello.txt\n"
-                "@@ -1,3 +1,4 @@\n"
+                "@@ -1,3 +1,3 @@\n"
                 " line1\n"
-                "+inserted\n"
-                " line2\n"
+                "-line2\n"
+                "+replaced\n"
                 " line3\n",
                 encoding="utf-8",
             )
             # First run on unpatched file must apply cleanly without interactive prompt/hang.
             self.assertTrue(setup_env.apply_patch_file(patch_bin, src, patch_file, timeout=5))
-            self.assertEqual(target.read_text(encoding="utf-8"), "line1\ninserted\nline2\nline3\n")
+            self.assertEqual(target.read_text(encoding="utf-8"), "line1\nreplaced\nline3\n")
             # Second run on already-patched file must detect -R cleanly and skip.
             self.assertFalse(setup_env.apply_patch_file(patch_bin, src, patch_file, timeout=5))
-            self.assertEqual(target.read_text(encoding="utf-8"), "line1\ninserted\nline2\nline3\n")
-            # Conflicting file must fail fast non-interactively rather than prompting.
+            self.assertEqual(target.read_text(encoding="utf-8"), "line1\nreplaced\nline3\n")
+            # Conflicting file must fail fast non-interactively on both BSD and GNU patch.
             target.write_text("unrelated\n", encoding="utf-8")
             with self.assertRaises(subprocess.CalledProcessError):
                 setup_env.apply_patch_file(patch_bin, src, patch_file, timeout=5)
@@ -674,3 +680,126 @@ class SetupTests(unittest.TestCase):
                 self.assertFalse(report["checks"]["disk"]["ok"])
                 self.assertEqual(report["checks"]["disk"]["min_free_bytes"], 16 * 1024 ** 3)
                 self.assertTrue(any("16 GiB" in issue for issue in report["issues"]))
+
+    def test_disk_preflight_uses_image_destination_and_skips_reused_qemu(self):
+        gib = 1024 ** 3
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            repo = root / "repo"
+            external = root / "external"
+            repo.mkdir()
+            external.mkdir()
+            archive = repo / "image.zip"
+            archive.touch()
+            dest = external / "new-directory" / "phone"
+            free = {repo: 12 * gib, external: 17 * gib}
+
+            def usage(directory):
+                return MagicMock(free=free[directory])
+
+            with patch.object(setup_env, "LOCAL", repo), \
+                    patch.object(setup_env.sys, "platform", "darwin"), \
+                    patch("setup_env.check_qemu", return_value={"ok": True, "dir": "/qemu"}) as qemu, \
+                    patch("setup_env.check_brew", return_value={"supported": False}), \
+                    patch("setup_env.check_scrcpy", return_value={"ok": True}), \
+                    patch("setup_env.check_adb", return_value={"ok": True}), \
+                    patch("setup_env.check_lz4", return_value={"ok": True}), \
+                    patch("setup_env.shutil.disk_usage", side_effect=usage), \
+                    patch("setup_env.inspect_instances", return_value=[{"name": "demo", "ready": True}]), \
+                    patch("setup_env.precompile_helpers", return_value={"supported": False}), \
+                    patch("setup_env.prepare") as prepare:
+                args = cfctl.parser().parse_args
+                reused = cfctl.execute(args(["setup", "--build-qemu", "--strict"]))
+                self.assertTrue(reused["qemu_build"]["skipped"])
+                self.assertTrue(reused["ready"])
+
+                argv = ["setup", "--image", str(archive), "--dest", str(dest), "--strict"]
+                free[external] = 12 * gib
+                with self.assertRaisesRegex(RuntimeError, "16 GiB"):
+                    cfctl.execute(args(argv))
+                free[external] = 17 * gib
+                qemu.return_value = {"ok": False, "dir": "/qemu", "error": "missing"}
+                with self.assertRaisesRegex(RuntimeError, "16 GiB"):
+                    cfctl.execute(args([*argv, "--build-qemu"]))
+                prepare.assert_not_called()
+
+                qemu.return_value = {"ok": True, "dir": "/qemu"}
+                assembled = cfctl.execute(args(argv))
+                prepare.assert_called_once()
+                self.assertEqual(assembled["checks"]["disk"]["path"], str(external))
+                self.assertEqual(assembled["checks"]["disk"]["free_bytes"], free[external])
+
+    def test_disk_report_uses_one_sample_for_status_and_free_bytes(self):
+        gib = 1024 ** 3
+        with patch("setup_env.shutil.disk_usage", side_effect=[MagicMock(free=17 * gib), MagicMock(free=14 * gib)]) as usage, \
+                patch("setup_env.check_brew", return_value={"supported": False}), \
+                patch("setup_env.check_qemu", return_value={"ok": True}), \
+                patch("setup_env.check_adb", return_value={"ok": True}), \
+                patch("setup_env.check_scrcpy", return_value={"ok": True}), \
+                patch("setup_env.check_lz4", return_value={"ok": True}), \
+                patch("setup_env.inspect_instances", return_value=[{"name": "demo", "ready": True}]), \
+                patch("setup_env.precompile_helpers", return_value={"supported": False}):
+            report = cfctl.execute(cfctl.parser().parse_args(["setup", "--check-only", "--strict"]))
+        self.assertEqual(report["checks"]["disk"]["free_bytes"], 17 * gib)
+        self.assertTrue(report["checks"]["disk"]["ok"])
+        self.assertTrue(report["ready"])
+        usage.assert_called_once()
+
+    def test_download_guest_image_resumes_partial_and_recovers_from_range_error(self):
+        import hashlib
+        part1, part2 = b"android-zip-part-1-", b"android-zip-part-2"
+        full = part1 + part2
+        expected = hashlib.sha256(full).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            guest_dir = Path(tmp) / "guest"
+            calls = []
+
+            def interrupted_then_resumed(cmd, **kwargs):
+                calls.append(cmd)
+                out = Path(cmd[cmd.index("-o") + 1])
+                if len(calls) == 1:
+                    self.assertNotIn("-C", cmd)
+                    out.write_bytes(part1)
+                    return MagicMock(returncode=18)
+                self.assertIn("-C", cmd)
+                self.assertEqual(out.read_bytes(), part1)
+                out.write_bytes(part1 + part2)
+                return MagicMock(returncode=0)
+
+            with patch("setup_env.find_binary", return_value="/usr/bin/curl"), \
+                    patch("setup_env.shutil.disk_usage", return_value=MagicMock(free=2 * 1024 ** 3)), \
+                    patch("setup_env.subprocess.run", side_effect=interrupted_then_resumed):
+                with self.assertRaisesRegex(RuntimeError, "断点续传"):
+                    setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
+                part_file = guest_dir / f".{setup_env.DEFAULT_GUEST_FILENAME}.part"
+                self.assertTrue(part_file.is_file())
+                target, info = setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
+            self.assertEqual(target.read_bytes(), full)
+            self.assertTrue(info["resumed"])
+            self.assertFalse(part_file.exists())
+
+            # Range error (curl exit 33) resets stale .part and falls back to full download.
+            range_dir = Path(tmp) / "range-fallback"
+            range_dir.mkdir()
+            stale_part = range_dir / f".{setup_env.DEFAULT_GUEST_FILENAME}.part"
+            stale_part.write_bytes(b"stale-data")
+            range_calls = []
+
+            def range_reject_then_full(cmd, **kwargs):
+                range_calls.append(cmd)
+                out = Path(cmd[cmd.index("-o") + 1])
+                if len(range_calls) == 1:
+                    self.assertIn("-C", cmd)
+                    return MagicMock(returncode=33)
+                self.assertNotIn("-C", cmd)
+                self.assertFalse(out.exists())
+                out.write_bytes(full)
+                return MagicMock(returncode=0)
+
+            with patch("setup_env.find_binary", return_value="/usr/bin/curl"), \
+                    patch("setup_env.shutil.disk_usage", return_value=MagicMock(free=2 * 1024 ** 3)), \
+                    patch("setup_env.subprocess.run", side_effect=range_reject_then_full):
+                target2, info2 = setup_env.download_guest_image(dest_dir=range_dir, expected_sha256=expected)
+            self.assertEqual(target2.read_bytes(), full)
+            self.assertFalse(info2["resumed"])
+            self.assertEqual(len(range_calls), 2)
