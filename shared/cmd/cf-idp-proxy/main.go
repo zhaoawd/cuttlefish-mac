@@ -37,9 +37,10 @@ type oidcDiscovery struct {
 }
 
 type pendingAuth struct {
-	Verifier  string
-	ReturnURL string
-	ExpiresAt time.Time
+	BrowserToken string
+	Verifier     string
+	ReturnURL    string
+	ExpiresAt    time.Time
 }
 
 type activeSession struct {
@@ -65,14 +66,14 @@ type ProxyConfig struct {
 }
 
 type IDPProxy struct {
-	cfg       ProxyConfig
-	proxy     *httputil.ReverseProxy
-	ctrlHTTP  *http.Client
-	mu        sync.Mutex
-	states    map[string]pendingAuth
-	sessions  map[string]*activeSession
-	revoked   map[string]time.Time
-	conns     map[string][]io.Closer // user -> active upgraded connections
+	cfg      ProxyConfig
+	proxy    *httputil.ReverseProxy
+	ctrlHTTP *http.Client
+	mu       sync.Mutex
+	states   map[string]pendingAuth
+	sessions map[string]*activeSession
+	revoked  map[string]time.Time
+	conns    map[string][]io.Closer // user -> active upgraded connections
 }
 
 func randomToken(n int) (string, error) {
@@ -305,6 +306,11 @@ func (p *IDPProxy) startLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "生成 PKCE 失败", http.StatusInternalServerError)
 		return
 	}
+	browserToken, err := randomToken(32)
+	if err != nil {
+		http.Error(w, "生成登录 Cookie 失败", http.StatusInternalServerError)
+		return
+	}
 	now := time.Now()
 	p.mu.Lock()
 	for k, v := range p.states {
@@ -317,9 +323,10 @@ func (p *IDPProxy) startLogin(w http.ResponseWriter, r *http.Request) {
 		returnURL = "/"
 	}
 	p.states[state] = pendingAuth{
-		Verifier:  verifier,
-		ReturnURL: returnURL,
-		ExpiresAt: now.Add(10 * time.Minute),
+		BrowserToken: browserToken,
+		Verifier:     verifier,
+		ReturnURL:    returnURL,
+		ExpiresAt:    now.Add(10 * time.Minute),
 	}
 	p.mu.Unlock()
 
@@ -337,7 +344,13 @@ func (p *IDPProxy) startLogin(w http.ResponseWriter, r *http.Request) {
 	q.Set("code_challenge", pkceChallenge(verifier))
 	q.Set("code_challenge_method", "S256")
 	authURL.RawQuery = q.Encode()
+	http.SetCookie(w, p.loginCookie(state, browserToken, 600))
 	http.Redirect(w, r, authURL.String(), http.StatusFound)
+}
+
+func (p *IDPProxy) loginCookie(state, value string, maxAge int) *http.Cookie {
+	return &http.Cookie{Name: "cf_login_" + state, Value: value, Path: "/auth/callback",
+		MaxAge: maxAge, HttpOnly: true, Secure: p.cfg.SecureCookie, SameSite: http.SameSiteLaxMode}
 }
 
 func (p *IDPProxy) handleCallback(w http.ResponseWriter, r *http.Request) {
@@ -347,14 +360,26 @@ func (p *IDPProxy) handleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "缺少 OIDC state 或 code", http.StatusBadRequest)
 		return
 	}
+	cookie := p.loginCookie(state, "", -1)
+	binding, err := r.Cookie(cookie.Name)
+	if err != nil {
+		http.Error(w, "缺少登录事务 Cookie", http.StatusBadRequest)
+		return
+	}
 	p.mu.Lock()
 	pending, ok := p.states[state]
-	delete(p.states, state)
+	valid := ok && time.Now().Before(pending.ExpiresAt) &&
+		subtle.ConstantTimeCompare([]byte(binding.Value), []byte(pending.BrowserToken)) == 1
+	if valid {
+		delete(p.states, state)
+	}
 	p.mu.Unlock()
-	if !ok || !time.Now().Before(pending.ExpiresAt) {
+	if !valid {
 		http.Error(w, "登录状态已过期或无效", http.StatusBadRequest)
 		return
 	}
+
+	http.SetCookie(w, cookie)
 
 	form := url.Values{}
 	form.Set("grant_type", "authorization_code")
@@ -411,13 +436,8 @@ func (p *IDPProxy) handleCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "解析用户信息失败", http.StatusBadGateway)
 		return
 	}
-	username := ""
-	for _, key := range []string{p.cfg.UserClaim, "preferred_username", "email", "sub"} {
-		if v, ok := claims[key].(string); ok && strings.TrimSpace(v) != "" {
-			username = strings.TrimSpace(v)
-			break
-		}
-	}
+	username, _ := claims[p.cfg.UserClaim].(string)
+	username = strings.TrimSpace(username)
 	if username == "" {
 		http.Error(w, "身份源缺少用户标识声明", http.StatusForbidden)
 		return

@@ -178,13 +178,41 @@ func TestOIDCLoginHeaderSanitizationLogoutAndRealTimeRevocation(t *testing.T) {
 	}
 
 	cbReq := httptest.NewRequest(http.MethodGet, idpRec.Header().Get("Location"), nil)
+	txn := loginRec.Result().Cookies()[0]
+	otherBrowser := httptest.NewRecorder()
+	proxy.ServeHTTP(otherBrowser, loginReq)
+	for _, binding := range []*http.Cookie{nil, otherBrowser.Result().Cookies()[0]} {
+		unbound := cbReq.Clone(t.Context())
+		if binding != nil {
+			unbound.AddCookie(&http.Cookie{Name: txn.Name, Value: binding.Value})
+		}
+		res := httptest.NewRecorder()
+		proxy.ServeHTTP(res, unbound)
+		if res.Code != http.StatusBadRequest || len(res.Result().Cookies()) != 0 {
+			t.Fatal("callback accepted an unbound login transaction")
+		}
+	}
+	cbReq.AddCookie(txn)
 	cbReq.RemoteAddr = "192.168.10.25:54321"
 	cbRec := httptest.NewRecorder()
 	proxy.ServeHTTP(cbRec, cbReq)
 	if cbRec.Code != http.StatusFound {
 		t.Fatalf("callback failed: %d %s", cbRec.Code, cbRec.Body.String())
 	}
-	cookies := cbRec.Result().Cookies()
+	var cookies []*http.Cookie
+	var cleared bool
+	for _, cookie := range cbRec.Result().Cookies() {
+		if cookie.Name == sessionCookieName {
+			cookies = append(cookies, cookie)
+		} else if cookie.Name == txn.Name && cookie.MaxAge < 0 && cookie.Path == txn.Path {
+			cleared = true
+		}
+	}
+	replayed := httptest.NewRecorder()
+	proxy.ServeHTTP(replayed, cbReq)
+	if !cleared || replayed.Code != http.StatusBadRequest {
+		t.Fatal("login transaction must be single use")
+	}
 	if len(cookies) != 1 || cookies[0].Name != sessionCookieName {
 		t.Fatalf("expected session cookie, got %+v", cookies)
 	}
@@ -229,5 +257,47 @@ func TestOIDCLoginHeaderSanitizationLogoutAndRealTimeRevocation(t *testing.T) {
 	proxy.ServeHTTP(staleRec, staleWS)
 	if staleRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 after revocation, got %d", staleRec.Code)
+	}
+}
+
+func TestConfiguredIdentityClaim(t *testing.T) {
+	for _, tc := range []struct{ claim, want string }{{"employee_id", ""}, {"sub", "uid-alice"}} {
+		t.Run(tc.claim, func(t *testing.T) {
+			idp := newInMemoryOIDC("https://idp.internal")
+			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				idp.ServeHTTP(rec, r)
+				return rec.Result(), nil
+			})}
+			disc, err := DiscoverOIDC(t.Context(), client, idp.issuer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			proxy, err := NewIDPProxy(ProxyConfig{Discovery: disc, HTTPClient: client, UserClaim: tc.claim,
+				RedirectURL: "https://phone.internal/auth/callback"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			start, auth, callback := httptest.NewRecorder(), httptest.NewRecorder(), httptest.NewRecorder()
+			proxy.ServeHTTP(start, httptest.NewRequest("GET", "https://phone.internal/", nil))
+			idp.ServeHTTP(auth, httptest.NewRequest("GET", start.Header().Get("Location"), nil))
+			req := httptest.NewRequest("GET", auth.Header().Get("Location"), nil)
+			req.AddCookie(start.Result().Cookies()[0])
+			proxy.ServeHTTP(callback, req)
+			if tc.want == "" {
+				if callback.Code != http.StatusForbidden || len(proxy.sessions) != 0 {
+					t.Fatal("missing configured claim created a session")
+				}
+				return
+			}
+			if callback.Code != http.StatusFound || len(proxy.sessions) != 1 {
+				t.Fatal("expected one session")
+			}
+			for _, session := range proxy.sessions {
+				if session.User != tc.want {
+					t.Fatalf("identity = %q, want %q", session.User, tc.want)
+				}
+			}
+		})
 	}
 }
