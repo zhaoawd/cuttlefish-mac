@@ -35,8 +35,17 @@ for port in 8790 8890; do
   curl --noproxy '*' --fail --silent --retry 15 --retry-delay 1 --retry-all-errors "http://127.0.0.1:$port/auth-mode" >/dev/null
 done
 
-python3 - "$run1" "$run2" "$((t1-t0))" "$((t2-t1))" "$work/list.json" <<'PY'
-import json, os, pathlib, subprocess, sys, time, uuid
+nonce=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+marker="/data/local/tmp/cf-multi-$nonce"
+for num in 1 2; do
+  marker_values[$num]="m$num-$nonce"
+  instance_ctl "$num" shell sh -c 'set -C; printf %s "$2" > "$1"' \
+    sh "$marker" "${marker_values[$num]}" >/dev/null
+done
+
+python3 - "$run1" "$run2" "$((t1-t0))" "$((t2-t1))" "$work/list.json" \
+  "$marker" "${marker_values[1]}" "${marker_values[2]}" <<'PY'
+import json, os, pathlib, subprocess, sys, time
 
 run1, run2 = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 start1_s, start2_s = int(sys.argv[3]), int(sys.argv[4])
@@ -69,13 +78,9 @@ pid2_before, cfg2 = crosvm_pid(run2, 2)
 boot1_before = cfctl("linux-1", "shell", "cat", "/proc/sys/kernel/random/boot_id", run_dir=run1).strip()
 boot2_before = cfctl("linux-2", "shell", "cat", "/proc/sys/kernel/random/boot_id", run_dir=run2).strip()
 
-m1 = "m1-" + uuid.uuid4().hex
-m2 = "m2-" + uuid.uuid4().hex
-cfctl("linux-1", "shell", "sh", "-c", f"printf '%s' {m1} > /data/local/tmp/multi_isolation_marker", run_dir=run1)
-cfctl("linux-2", "shell", "sh", "-c", f"printf '%s' {m2} > /data/local/tmp/multi_isolation_marker", run_dir=run2)
-
-assert cfctl("linux-1", "shell", "cat", "/data/local/tmp/multi_isolation_marker", run_dir=run1) == m1
-assert cfctl("linux-2", "shell", "cat", "/data/local/tmp/multi_isolation_marker", run_dir=run2) == m2
+marker, m1, m2 = sys.argv[6:9]
+assert cfctl("linux-1", "shell", "cat", marker, run_dir=run1) == m1
+assert cfctl("linux-2", "shell", "cat", marker, run_dir=run2) == m2
 
 # Node reports for both instances
 rep1 = json.loads(subprocess.check_output(
@@ -95,7 +100,7 @@ status1_mid = cfctl("linux-1", "device", "status", run_dir=run1)
 status2_mid = cfctl("linux-2", "device", "status", run_dir=run2)
 pid2_mid, _ = crosvm_pid(run2, 2)
 boot2_mid = cfctl("linux-2", "shell", "cat", "/proc/sys/kernel/random/boot_id", run_dir=run2).strip()
-marker2_mid = cfctl("linux-2", "shell", "cat", "/data/local/tmp/multi_isolation_marker", run_dir=run2)
+marker2_mid = cfctl("linux-2", "shell", "cat", marker, run_dir=run2)
 
 assert not status1_mid["host_running"] and not status1_mid["boot_completed"]
 assert status2_mid["boot_completed"] and not status2_mid["conflict"]
@@ -109,15 +114,13 @@ pid1_after, _ = crosvm_pid(run1, 1)
 pid2_after, _ = crosvm_pid(run2, 2)
 boot1_after = cfctl("linux-1", "shell", "cat", "/proc/sys/kernel/random/boot_id", run_dir=run1).strip()
 boot2_after = cfctl("linux-2", "shell", "cat", "/proc/sys/kernel/random/boot_id", run_dir=run2).strip()
-marker1_after = cfctl("linux-1", "shell", "cat", "/data/local/tmp/multi_isolation_marker", run_dir=run1)
-marker2_after = cfctl("linux-2", "shell", "cat", "/data/local/tmp/multi_isolation_marker", run_dir=run2)
+marker1_after = cfctl("linux-1", "shell", "cat", marker, run_dir=run1)
+marker2_after = cfctl("linux-2", "shell", "cat", marker, run_dir=run2)
 
 assert boot1_after != boot1_before and pid1_after != pid1_before
 assert marker1_after == m1
 assert boot2_after == boot2_before and pid2_after == pid2_before and marker2_after == m2
 
-cfctl("linux-1", "shell", "rm", "-f", "/data/local/tmp/multi_isolation_marker", run_dir=run1)
-cfctl("linux-2", "shell", "rm", "-f", "/data/local/tmp/multi_isolation_marker", run_dir=run2)
 
 listed = json.loads(pathlib.Path(sys.argv[5]).read_text())["result"]
 summary = {

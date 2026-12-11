@@ -14,6 +14,8 @@ mount_attempted=0
 restore=0
 old_policy=""
 staging=""
+marker=""
+marker_values=()
 children=()
 initial_vm=()
 touched_vm=()
@@ -27,6 +29,16 @@ cleanup() {
   if (( ${#children[@]} )); then
     for pid in "${children[@]}"; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done
   fi
+  local num
+  for num in "${!marker_values[@]}"; do
+    if ! restore_instance "$num" ready ||
+       ! instance_ctl "$num" shell sh -c \
+         'if [ -f "$1" ] && [ "$(cat "$1")" = "$2" ]; then rm -f "$1"; fi' \
+         sh "$marker" "${marker_values[$num]}" >&2; then
+      echo "未能清理 linux-$num 的隔离标记: $marker" >&2
+      result=1
+    fi
+  done
   if (( restore )); then restore_state || result=1; fi
   if (( adb_was_absent )); then
     listener=$(ss -Hltnp 'sport = :5037') || result=1

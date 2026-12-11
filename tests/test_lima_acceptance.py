@@ -1,5 +1,6 @@
 """Offline checks for cf-qa staging and guest lifecycle cleanup."""
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -194,3 +195,71 @@ esac""")
                 guest.wait(timeout=8)
             self.assertNotEqual(status, 0)
             self.assert_initial_state()
+
+    def test_multi_preserves_existing_android_files_after_failure(self):
+        # Run multi.sh through both real marker writes. Only the guest OS, CVDs,
+        # node report and gateways are substitutes.
+        for num in (1, 2):
+            run = self.home / f"cvd-qa/web-crosvm-0{num}"
+            (run / "bin").mkdir(parents=True)
+            assembly = run / "cuttlefish/assembly"
+            assembly.mkdir(parents=True)
+            (assembly / "cuttlefish_config.json").write_text(
+                json.dumps({"instances_uds_dir": "/sockets", "instances": {str(num): {}}}))
+            proc = self.home / "proc" / str(num)
+            proc.mkdir(parents=True)
+            (proc / "cmdline").write_bytes(
+                f"crosvm\0run\0--socket=/sockets/cvd-{num}/internal/crosvm_control.sock\0".encode())
+            android = self.home / f"android-linux-{num}"
+            android.mkdir()
+            (android / "multi_isolation_marker").write_text("pre-existing")
+        (self.commands / "sitecustomize.py").write_text("""import os
+from pathlib import Path
+original = Path.iterdir
+def iterdir(path):
+    return original(Path(os.environ["HOME"]) / "proc" if str(path) == "/proc" else path)
+Path.iterdir = iterdir
+""")
+        self.env["PYTHONPATH"] = str(self.commands)
+        cfctl = self.fixture / "cfctl.py"
+        cfctl.write_text("""import json, os, pathlib, subprocess, sys
+if sys.argv[-2:] == ["device", "list"]:
+    print(json.dumps({"ok": True, "result": []}))
+    sys.exit()
+if "shell" in sys.argv:
+    home = pathlib.Path(os.environ["HOME"])
+    dev = sys.argv[sys.argv.index("--device") + 1]
+    assert (home / dev).read_text() == "ready"
+    args = sys.argv[sys.argv.index("shell") + 1:]
+    if args == ["cat", "/proc/sys/kernel/random/boot_id"]:
+        output = dev
+    else:
+        path = home / ("android-" + dev)
+        args = [arg.replace("/data/local/tmp/", str(path) + "/") for arg in args]
+        output = subprocess.check_output(args, text=True)
+    print(json.dumps({"ok": True, "result": output}))
+    sys.exit()
+""" + cfctl.read_text())
+        (self.fixture / "shared").mkdir()
+        (self.fixture / "shared/node_report.py").write_text("""import os
+from pathlib import Path
+home = Path(os.environ["HOME"])
+for num in (1, 2):
+    files = (home / f"android-linux-{num}").iterdir()
+    assert any(f.read_text() != "pre-existing" for f in files)
+(home / "writes-confirmed").touch()
+(home / "linux-1").unlink()
+raise SystemExit(17)
+""")
+        gateway = self.fixture / "cf-shared"
+        gateway.write_text("#!/bin/sh\nexit 0\n")
+        gateway.chmod(0o755)
+        self.command("curl", "exit 0")
+        proc = self.run_case((FIXTURES / "multi.sh").read_text())
+        self.assertTrue((self.home / "writes-confirmed").exists(), proc.stderr)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assert_initial_state()
+        for num in (1, 2):
+            files = list((self.home / f"android-linux-{num}").iterdir())
+            self.assertEqual([(f.name, f.read_text()) for f in files],
+                             [("multi_isolation_marker", "pre-existing")])

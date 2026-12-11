@@ -1,10 +1,16 @@
 # Guest lifecycle for tests sharing the cf-qa CVD data volume.
-cvd() {
+instance_ctl() {
   local num=$1 dir=$run1
   shift
   if [[ $num == 2 ]]; then dir=$run2; fi
+  PATH="$dir/bin:$run1/bin:$PATH" python3 -B cfctl.py --json --timeout "${cvd_timeout:-600}" --device "linux-$num" "$@"
+}
+
+cvd() {
+  local num=$1
+  shift
   case $1 in start|stop) touched_vm[$num]=1;; esac
-  PATH="$dir/bin:$PATH" python3 -B cfctl.py --json --timeout "${cvd_timeout:-600}" --device "linux-$num" device "$@"
+  instance_ctl "$num" device "$@"
 }
 
 vm_state() {
@@ -36,7 +42,7 @@ save_state() {
 }
 
 restore_instance() {
-  local num=$1 want=${initial_vm[$1]} current
+  local num=$1 want=${2:-${initial_vm[$1]}} current
   current=$(vm_state "$num") || return 1
   if [[ $current == partial ]]; then
     [[ ${touched_vm[$num]:-0} == 1 ]] || return 1
