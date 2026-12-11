@@ -309,6 +309,20 @@ python3 -B cfctl.py --device darwin-1 device stop
 - QEMU 固定到 `5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a`，版本为 9.2.3。[Meta QEMU](https://github.com/facebookincubator/qemu-wearables/tree/5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a)
 - 宿主补丁固定到 `1dd3aa239e02cce10d79d80d68823181a64ce078`。Meta 的精简清单包含 274 个项目，默认标签为 `android-16.0.0_r1`，其中 WebViewBootstrap 使用 `main`。[宿主构建说明](https://github.com/facebookincubator/cuttlefish-wearables/tree/1dd3aa239e02cce10d79d80d68823181a64ce078)
 
+### 重编链接了 SDL 的旧版 QEMU
+
+如果打包脚本报告 QEMU 链接了 `libSDL2` 或 `libSDL3`，需要重新编译。旧安装只要通过版本检查，`setup --build-qemu` 就会跳过编译。在仓库根目录用新建的空目录作为 `CF_DATA_HOME`，并为这次构建取消 `QEMU_BINARY_DIR` 覆盖。以下命令使用 Python 3.12 或更高版本，以及下文列出的构建依赖。
+
+```sh
+qemu_build_home=$(mktemp -d) &&
+env -u QEMU_BINARY_DIR CF_DATA_HOME="$qemu_build_home" python3 -B cfctl.py setup --build-qemu &&
+python3 -B scripts/package_qemu.py --prefix "$qemu_build_home/qemu-install" --out "$qemu_build_home/qemu.tar.gz"
+```
+
+打包成功后，归档位于 `$qemu_build_home/qemu.tar.gz`。
+
+### 手工构建 QEMU
+
 在固定版本 QEMU 源码的空构建目录中配置。需要 Python（≥ 3.12）、Ninja、pkg-config、GLib、Pixman 和 Xcode 的 `Rez`、`SetFile`。所选源码包含 Meson wheel，Meson 可通过源码的 wrap 文件获取其余子项目。
 
 构建前在 QEMU 源码根目录执行 `patch -p1 < "$PROJECT/patches/qemu-cocoa-quit-trace.patch"`，其中 `PROJECT` 指向本仓库。启动实例时设置 `CF_COCOA_QUIT_TRACE=1` 可记录 Cocoa 退出请求。直启实例将记录写入 `qemu.log`（早期内核串口输出保存在实例目录的 `kernel.log`）。窗口关闭路径记录 `action=window-close`，退出 Apple Event 提供发送 PID 时记录 `sender_pid`，通用退出路径记录 `request=terminate`。确认框返回后记录 `decision=quit` 或 `decision=cancel`。可用 `CF_TEST_COCOA_TRACE=1 python3 -B -m unittest discover -s tests -p test_cocoa.py -v` 验证独立无磁盘实例收到的发送 PID；追加 `CF_TEST_COCOA_WINDOW=1` 可同时验证关闭窗口后点击 Cancel 时的日志和 QMP 响应（窗口用例需要宿主授予测试进程 macOS 辅助功能权限）。
@@ -326,6 +340,7 @@ patch -d "$QEMU_SRC" -p1 < "$PROJECT/patches/qemu-cocoa-quit-trace.patch"
 mkdir -p "$PROJECT/.local-cf/qemu-build" && cd "$PROJECT/.local-cf/qemu-build"
 "$QEMU_SRC/configure" --prefix="$QEMU_PREFIX" --target-list=aarch64-softmmu \
   --enable-hvf --enable-cocoa --enable-vhost-user --enable-slirp \
+  --disable-sdl --disable-sdl-image \
   --enable-tools --enable-fdt=internal --disable-docs
 make -j8 && make install
 ```
