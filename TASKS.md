@@ -2,6 +2,26 @@
 
 Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能评测见 [产品实施 TODO](TODO.md)。以下保留各项实验与验收记录。
 
+### 2026-12-11 共享网关评审修复与本地 CI 复跑
+
+| 检查 | 环境与命令 | 结果 |
+| --- | --- | --- |
+| Python 离线套件 | Darwin/arm64，Python 3.12.13 和 3.14.5 分别执行 `python3 -B -m unittest discover -s tests -v` | 每次发现 132 项，118 项通过、14 项条件跳过。含共享纹理原型编译和 Lima 回归夹具的离线检查。 |
+| Wheel 外部安装 | macOS，使用本地 setuptools 执行 `pip wheel --no-index --no-build-isolation --no-deps`，再运行 `bash tests/wheel_setup.sh <wheel>` | 从源码归档构建成功。独立虚拟环境中的 `cfctl --json setup --check-only` 通过。 |
+| 原生辅助程序 | macOS，按 [CI 工作流](.github/workflows/tests.yml) 调用 `xcrun clang` 和 `xcrun swiftc` | 六个目标均生成可执行文件。 |
+| Go 静态检查和竞态检测 | Darwin/arm64，`go -C shared vet ./...` 和 `go -C shared test -race -count=1 ./...` | 四个包通过。回归覆盖登录事务与浏览器绑定、严格身份声明映射、上传期间撤权和管理命令的实例目录。 |
+| Go 构建 | `CGO_ENABLED=0`，Linux/arm64 构建 `./...`，Darwin/arm64 构建 `./cmd/lan-relay` | 两个目标通过。 |
+
+GitHub Actions 工作流在 macOS 15 和 Ubuntu 24.04 使用 Python 3.12，Go 竞态测试在 Ubuntu 24.04 执行。本轮记录限于本地执行结果。Ubuntu CI 矩阵与生产团队身份源仍待对应环境验证。
+
+本轮在专用 Lima 节点 `cf-qa` 运行以下回归。三套夹具还从干净的 Git 归档单独准备，所需 Linux/arm64 二进制均构建成功。离线回归覆盖测试成功与中途失败两种退出状态，检查原先运行和停止的实例、服务和定时器能否恢复。
+
+- 双实例回归中，`linux-1` 正常关机耗时 7.32 s，重启耗时 144.25 s。`linux-2` 在同伴关机和重启后均保持 PID 4317、原 `boot_id` 和独立数据标记。首轮清理发现测试启动的 ADB 占用数据卷；补充进程归属检查与退出处理后，复跑完成并卸载数据卷。报告位于 `.local-cf/lan-test/review-fixes/multi.json`。
+- 集群回归在同一 Lima 节点注册两个逻辑宿主。第三人申请取得 HTTP 409；Bob 释放备用实例。脚本停止 Alice 对应的网关后，2.01 s 检出失联，Alice 再次申请获得 `host-b/linux-2`。报告位于 `.local-cf/lan-test/review-fixes/cluster.json`。
+- 测试身份源与 Chrome 完成七项浏览器检查。领取后 1501 ms 观察到可解码媒体和输入就绪；发起撤权后 11 ms 观察到旧页面隐藏并清空视频，随后验证旧会话返回 401、次席接手、登出释放租约。报告位于 `.local-cf/lan-test/review-fixes/idp.json`。
+
+三项实机回归结束后，节点仅监听 DNS 和 SSH，QA 数据卷已卸载。共享网关服务及节点报告定时器均为 inactive。以上记录只覆盖测试身份源、单台 Lima 和本机浏览器；有线跨机、Mac 睡眠与 GPU 原型沿用下文历史报告。
+
 ### 2026-12-11 多实例/多宿主集群、团队 IdP 实时撤权、跨物理机 Ubuntu 内网串流与宿主 GPU/共享纹理原型实测
 
 - **第二台物理机（Ubuntu `x86_64`）跨机内网串流验收**（`192.168.50.116` `enp131s0` → Apple M5 Pro `192.168.50.112:9443/8791`，ICMP RTT `2.53 / 3.09 / 3.61 ms`）：
@@ -13,16 +33,16 @@ Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能�
 
 - **多 CVD 实例参数化与同节点双 `crosvm`/KVM 隔离验收**（Apple M5 Pro + Lima `cf-qa`）：
   - 在 [cvd_host.py](cvd_host.py)、[cfctl.py](cfctl.py)、[cvd_snapshot.py](cvd_snapshot.py)、[cf.sh](cf.sh)、[shared/node_report.py](shared/node_report.py)、[shared/cold_backup.py](shared/cold_backup.py) 及 Go 共享网关（[shared/jobs.go](shared/jobs.go)、[shared/main.go](shared/main.go)、[shared/media.go](shared/media.go)）解除 `1`/`cvd-1`/`linux-1`/`8443` 硬编码，支持 `1..64` 实例号、`CF_RUN_<N>`、ADB `6520+N-1`、`vsock_guest_cid=15+N` 及独立/共享 WebRTC 信令端口自动识别。
-  - 在 `cf-qa` 上以 Btrfs reflink 准备 `web-crosvm-02`，实测 `linux-1`（`6520`、CID `16`、`cvd-1`、`8443`）与 `linux-2`（`6521`、CID `17`、`cvd-2`、`8444`）同时在线并各自挂载 `cf-shared`（`8790`/`8890`）；执行 `linux-1` 正常关机（`2.66s`）与冷重启（`29.91s`，PID `4096 → 4776`，`boot_id` 更新且持久标记保留）全过程中，`linux-2` 保持原 `crosvm` PID `2143`、原 `boot_id` 及独立用户标记零中断。报告：`.local-cf/lan-test/multi-instance/result.json`，复跑：`bash tests/lima_multi_instance.sh <report.json>`。
+  - 在 `cf-qa` 上以 Btrfs reflink 准备 `web-crosvm-02`，实测 `linux-1`（`6520`、CID `16`、`cvd-1`）与 `linux-2`（`6521`、CID `17`、`cvd-2`）同时在线并各自挂载 `cf-shared`（`8790`/`8890`）；执行 `linux-1` 正常关机（`2.66s`）与冷重启（`29.91s`，PID `4096 → 4776`，`boot_id` 更新且持久标记保留）全过程中，`linux-2` 保持原 `crosvm` PID `2143`、原 `boot_id` 及独立用户标记零中断。报告：`.local-cf/lan-test/multi-instance/result.json`，复跑：`bash tests/lima_multi_instance.sh <report.json>`。
 - **多宿主集群注册、容量配额放置与失联故障切换验收**：
   - 新增 [`shared/cmd/cf-cluster`](shared/cmd/cf-cluster/main.go) 与网关心跳上报 [`shared/cluster_reporter.go`](shared/cluster_reporter.go)（上报实时 CVD 健康态、租约占用与 `Statfs` 数据卷可用字节）。
-  - 在 `cf-qa` 双实机实例上验证 `host-a/linux-1` 与 `host-b/linux-2` 注册就绪：`alice` 与 `bob` 分别隔离放置到不同宿主且粘性重连生效；第三用户 `charlie` 在单宿主配额满时被 HTTP `409` 拒绝；终止 `host-a` 网关模拟节点失联后，`2.01s`（`heartbeat-ttl=2s`）检出失联并将 `alice` 自动故障切换至存活节点 `host-b/linux-2`（`failover=true`）。报告：`.local-cf/lan-test/multi-cluster/result.json`，复跑：`bash tests/lima_cluster.sh <report.json>`。
+  - 在同一 Lima 节点 `cf-qa` 的两个逻辑宿主上验证 `host-a/linux-1` 与 `host-b/linux-2` 注册就绪：`alice` 与 `bob` 分别放置到两个实例且粘性重连生效；第三用户 `charlie` 在单宿主配额满时被 HTTP `409` 拒绝；Bob 先释放备用实例。终止 `host-a` 网关后用 `2.01 s` 检出失联（`heartbeat-ttl=2s`），`alice` 再次申请时获配 `host-b/linux-2`（`failover=true`）。报告：`.local-cf/lan-test/multi-cluster/result.json`，复跑：`bash tests/lima_cluster.sh <report.json>`。
 - **团队 IdP (OIDC + PKCE) 认证代理与实时后台撤权端到端验收**：
   - 新增 [`shared/cmd/cf-idp-proxy`](shared/cmd/cf-idp-proxy/main.go)（标准 OIDC Discovery、Authorization Code + PKCE `S256`、HMAC-SHA256 会话 Cookie、客户端伪造头剥离、Unix `0600` 套接字反向代理与可选媒体门控），并在 `cf-shared` 增加活跃 WebSocket 会话表与私有控制端点 `/auth/revoke`、`/auth/reload-accounts` 及前端代理登出交互（[shared/ui/app.js](shared/ui/app.js)）。
-  - 通过本机 Chrome（Playwright）+ `cf-qa` 实机 WebRTC 验收：未登录伪造 `X-CF-Verified-User: admin` 返回 `401`、外部访问 `/auth/revoke` 返回 `403`、TCP `8790` 关闭；`alpha` 经 OIDC 登录后 `1323 ms` 解码实机 VP8 视频并就绪输入通道，`bravo` 入队等待；触发 `/auth/backchannel-revoke` 撤权 `alpha` 后 **`7 ms`** 内切断 WebSocket 与 WebRTC 画面并释放租约（且不暴露本地口令框），`bravo` 立即接手实机视频流并通过 `#logout` 完成 IdP 登出。报告：`.local-cf/lan-test/idp-proxy/result.json`，复跑：`bash tests/lima_idp_proxy.sh <report.json>`。
-- **宿主 GPU (`gfxstream/Metal`) 与跨进程 `IOSurface` 共享纹理原型评测**（关闭 Lima 后的干净 Apple M5 Pro）：
-  - 新增 [`mac/shared_texture_proto.m`](mac/shared_texture_proto.m) 与 [`tests/test_shared_texture_proto.py`](tests/test_shared_texture_proto.py)。实测 720×1280 Metal 渲染硬件耗时 P50 `0.035 ms` / P95 `0.059 ms`，叠加 `virtio-gpu-rutabaga` 的 `surfaceless` Pixman 回读（`3.69 MiB/帧`）后墙钟 P95 `0.514 ms`、CPU 开销增至 `4.7×`，且定位到 QEMU 9.2.3 `virtio-gpu-rutabaga.c` 在 `savevm` 时的 `res->image` 空指针崩溃与 3D 状态未序列化缺陷，决定暂不替换默认 `virtio-gpu-pci`/SwiftShader。
-  - 双进程跨进程对照（各 300 帧）：`IOSurface` 零拷贝每帧 IPC 仅 `36 B`，传输+呈现 P95 `13.82 ms`（较 `VideoToolbox` H.264 硬件编解码 `28.34 ms` 降低 `14.52 ms`，双端 CPU `0.67 ms/帧` vs 回读复制 `3.89 ms/帧` / H.264 `1.51 ms/帧`），并通过 BGRA 零色差、`720×1280 → 640×448` 动态缩放旧面回收与关窗最终内核回收校验。报告：`.local-cf/lan-test/gpu-prototype/{gpu_render_bench,shared_texture_bench}.json`。
+  - 通过本机 Chrome（Playwright）+ `cf-qa` 实机 WebRTC 验收：未登录伪造 `X-CF-Verified-User: admin` 返回 `401`、外部访问 `/auth/revoke` 返回 `403`、TCP `8790` 关闭；`alpha` 经 OIDC 登录后 `1323 ms` 解码实机 VP8 视频并就绪输入通道，`bravo` 入队等待；触发 `/auth/backchannel-revoke` 撤权 `alpha` 后 至浏览器清空视频、隐藏设备页并保留代理登录模式耗时 `7 ms`。随后确认旧会话失效、租约释放，`bravo` 接手实机视频流并通过 `#logout` 完成 IdP 登出。报告：`.local-cf/lan-test/idp-proxy/result.json`，复跑：`bash tests/lima_idp_proxy.sh <report.json>`。
+- **宿主 Metal 渲染与跨进程 `IOSurface` 共享纹理原型评测**（关闭 Lima 后的干净 Apple M5 Pro）：
+  - 新增 [`mac/shared_texture_proto.m`](mac/shared_texture_proto.m) 与 [`tests/test_shared_texture_proto.py`](tests/test_shared_texture_proto.py)。实测 720×1280 Metal 渲染硬件耗时 P50 `0.035 ms` / P95 `0.059 ms`，在原型中模拟 `surfaceless` 同步回读（`3.52 MiB/帧`）后墙钟 P95 `0.514 ms`、CPU 开销增至 `4.7×`，且定位到 QEMU 9.2.3 `virtio-gpu-rutabaga.c` 在 `savevm` 时的 `res->image` 空指针崩溃与 3D 状态未序列化缺陷，决定暂不替换默认 `virtio-gpu-pci`/SwiftShader。
+  - 双进程跨进程对照（各 300 帧）：`IOSurface` 零拷贝每帧发送 36 B、接收确认 28 B，传输+呈现 P95 `13.82 ms`（较 `VideoToolbox` H.264 硬件编解码 `28.34 ms` 降低 `14.52 ms`，双端 CPU `0.67 ms/帧` vs 回读复制 `3.89 ms/帧` / H.264 `1.51 ms/帧`），并通过 中心像素容差检查、`720×1280 → 640×448` 动态缩放旧面回收与关窗最终内核回收校验。报告：`.local-cf/lan-test/gpu-prototype/{gpu_render_bench,shared_texture_bench}.json`。
 
 ### 2026-12-11 `v0.1.0-mac-preview.3` 候选版（`4415284`）合并版一键首装与空 `HOME` 验收
 

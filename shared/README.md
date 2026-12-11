@@ -87,7 +87,9 @@ CF_IDP_REVOKE_TOKEN="$REVOKE_SECRET" /tmp/cf-idp-proxy \
   -redirect-url "https://$SERVER_IP:9443/auth/callback"
 ```
 
-本机 Lima + Playwright Chrome 的 OIDC 登录、WebRTC 串流中 `7 ms` 实时撤权断流、次席接手与登出回归入口为 `bash tests/lima_idp_proxy.sh 新报告.json`。
+回调需要发起登录的浏览器持有该事务的短期 Cookie。账号映射只读取 `-user-claim` 指定的字符串声明，默认使用 `preferred_username`。生产身份源应为该声明提供非空且唯一的账号标识，网关按此值匹配账号清单。
+
+本机 Lima + Playwright Chrome 的测试身份源登录、串流中撤权、次席接手与登出回归入口为 `bash tests/lima_idp_proxy.sh 新报告.json`。
 
 ## 多实例与多宿主集群
 
@@ -106,6 +108,8 @@ CF_CLUSTER_NODE_TOKEN="$NODE_TOK" /path/to/cf-shared -run "$CF_RUN_2" -cfctl "$P
 ```
 
 客户端或上层入口通过 `POST /api/placements/acquire`（`{"user":"alice"}`）取得满足单宿主并发配额与磁盘余量阈值的粘性实例地址；当某宿主心跳超时或状态异常时，`cf-cluster` 自动将受影响用户的下次请求故障切换至存活宿主（`failover: true`）。本机双节点实机回归见 `bash tests/lima_cluster.sh 新报告.json`。
+
+三个 Lima 回归入口使用已配置的 `cf-qa`、`/mnt/parity` 只读共享目录和 QA CVD 数据卷。先准备 `web-crosvm-01`、测试账号清单和设备镜像；首次创建 `web-crosvm-02` 时，双实例用例会按需将专用 QA 卷扩至 54 GiB，随后可运行集群用例。入口从当前检出复制测试脚本和 Python 模块，构建 Linux/arm64 网关及对应工具。IdP 用例使用本机回环端口 8943、8910、18991，需要 Chrome 和 Playwright；可用 `CF_PLAYWRIGHT_PYTHON` 指定装有 Python Playwright 的解释器。节点一次执行一个用例。运行期间会暂停原有共享服务，并在退出时恢复测试前的实例及服务启停状态。双实例用例会重启第一台 Android 实例。
 
 ## 使用与存储
 

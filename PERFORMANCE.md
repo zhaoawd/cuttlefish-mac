@@ -29,7 +29,7 @@
 
 本机实验的功能要求包括新浏览器实际解码视频、30 秒内输入就绪、旧租约无法控制设备和已关闭的观看端停止接收。Mac 要求按包和显示器正确路由输入、取消编辑保留原值、关闭后释放虚拟显示器。测试使用独立编辑框完成了拼音选词“你好”、Unicode 和 emoji 写入以及取消组合。Mac 输入法实测（`.local-cf/lan-test/mac-ime-07/result.json`）
 
-真实团队登录按计划延后。用户已决定本轮暂缓异机灾备和物理宿主睡眠。跨设备网络与最终告警接收端须在对应环境验收。宿主 GPU 或共享纹理的采用条件是分段采样能够定位到渲染或帧传输成本。现有整屏与独立窗口的端到端差值无法单独确定该成本。
+团队生产身份源、告警接收端和保留期仍待部署方配置，异机灾备暂缓。第二台物理客户端已验收有线内网，Mac 个人版已验收整机睡眠。Wi-Fi 空口和共享版 Lima 宿主睡眠仍待验收。宿主 GPU 或共享纹理的采用条件是分段采样能够定位到渲染或帧传输成本。现有整屏与独立窗口的端到端差值无法单独确定该成本。
 
 建议用以下数值作为下一版本在本机的回归门槛。交互场景按单个控制者计算，分别保留三轮，每轮 100 次，不剔除超时。Web 的软件输入到视频变色 P95 暂定 220 ms，Mac 的 ADB 输入到窗口变色 P95 暂定 150 ms；依据为同机实验已测得的量级和每帧约 16.7 ms 的采样周期。固定视频和 3D 的 Web 呈现回调间隔 P95 暂定 40 ms。三窗活动负载另以每个活动应用 30 fps 为评测目标；Android 应用绘制、scrcpy 输出和 ScreenCaptureKit 窗口采样分别列数。以上是工程建议，真实内网交互目标和宿主内存预算仍需按部署负载确定。
 
@@ -217,23 +217,23 @@ python3 -B cfctl.py --device perf-baseline device stop
 
 | 场景 | 关键实测指标 | 原始证据与复跑入口 |
 | --- | --- | --- |
-| 同节点双 CVD 重启隔离 | `linux-1`（`6520`、CID `16`、`8443`）启动 `28 s`、正常关机 `2.66 s`、冷重启 `29.91 s`；期间 `linux-2`（`6521`、CID `17`、`8444`）保持原 `crosvm` PID `2143`、原 `boot_id` 与独立标记零中断 | `.local-cf/lan-test/multi-instance/result.json` · [`tests/lima_multi_instance.sh`](tests/lima_multi_instance.sh) |
-| 多宿主配额放置与失联切换 | 双节点心跳周期 `500 ms`、`heartbeat-ttl=2 s`、`max-per-host=1`；两用户隔离放置后第三用户触发配额拒绝（HTTP `409`）；终止 `host-a` 网关后 `2.01 s` 检出失联并将用户自动切换至 `host-b/linux-2` | `.local-cf/lan-test/multi-cluster/result.json` · [`tests/lima_cluster.sh`](tests/lima_cluster.sh) |
-| OIDC + PKCE 登录与实时撤权 | Chrome（Playwright）经 `cf-idp-proxy` 登录后 `1323 ms` 解码实机 VP8 首帧并就绪输入通道；调用 `/auth/backchannel-revoke` 后 **`7 ms`** 内切断 WebSocket/WebRTC 并释放租约，队列次席立即接手并完成 IdP 登出 | `.local-cf/lan-test/idp-proxy/result.json` · [`tests/lima_idp_proxy.sh`](tests/lima_idp_proxy.sh) |
+| 同节点双 CVD 重启隔离 | `linux-1`（`6520`、CID `16`）启动 `28 s`、正常关机 `2.66 s`、冷重启 `29.91 s`；期间 `linux-2`（`6521`、CID `17`）保持原 `crosvm` PID `2143`、原 `boot_id` 与独立标记零中断 | `.local-cf/lan-test/multi-instance/result.json` · [`tests/lima_multi_instance.sh`](tests/lima_multi_instance.sh) |
+| 多宿主配额放置与失联切换 | 同一 Lima 上两个逻辑宿主的心跳周期 `500 ms`、`heartbeat-ttl=2 s`、`max-per-host=1`；两用户隔离放置后第三用户触发配额拒绝（HTTP `409`）；Bob 先释放备用实例。终止 `host-a` 网关后 `2.01 s` 检出失联，Alice 再次申请时获得 `host-b/linux-2`。跨物理宿主故障和浏览器自动重连待测 | `.local-cf/lan-test/multi-cluster/result.json` · [`tests/lima_cluster.sh`](tests/lima_cluster.sh) |
+| OIDC + PKCE 登录与实时撤权 | Chrome（Playwright）经 `cf-idp-proxy` 登录后 `1323 ms` 解码实机 VP8 首帧并就绪输入通道；调用 `/auth/backchannel-revoke` 后 到浏览器清空视频并隐藏设备页耗时 `7 ms`，随后确认旧会话失效、租约释放，队首用户接手并完成 IdP 登出 | `.local-cf/lan-test/idp-proxy/result.json` · [`tests/lima_idp_proxy.sh`](tests/lima_idp_proxy.sh) |
 | 第二台物理机（Ubuntu）内网串流 | Ubuntu `x86_64`（`enp131s0` `192.168.50.116`）→ M5 Pro（`192.168.50.112:9443/8791`，ICMP RTT `3.09 ms`）；首帧 `331.0 ms`、输入就绪 `339.6 ms`、12/12 重连、租约内重连 `1310 ms`、`video/VP8` + `audio/opus` 770/1336 Hz 双音检出；3 × 100 次跨机触控变色 P50 `166.8 ms`、P95 `183.8 / 199.7 / 187.7 ms`（输入确认 P95 `6.9–8.5 ms`） | `.local-cf/lan-test/ubuntu-lan/` · [`tests/shared_lan.cjs`](tests/shared_lan.cjs) · [`tests/shared_lan_media_check.cjs`](tests/shared_lan_media_check.cjs) |
 
 ### Apple M5 Pro 宿主 Metal 渲染与跨进程 `IOSurface` 共享纹理对照
 
-固定同一 Metal 渲染负载（720 × 1280 BGRA8，每帧 390 顶点的多层变换几何体 + 确定性色彩哨兵），分别在单进程测量 `virtio-gpu-rutabaga` 的 `surfaceless` Pixman 回读开销（300 帧），以及在独立生产者/消费者双进程（`PID 87661 → 87662`）测量三种跨进程帧传输到 `CAMetalLayer` 呈现的延迟与 CPU 成本（各 300 帧，含 `720 × 1280 → 640 × 448` 在线缩放及内核回收校验）：
+固定同一 Metal 渲染负载（720 × 1280 BGRA8，每帧 390 顶点的多层变换几何体 + 确定性色彩哨兵），分别在单进程用 Metal 纹理回读和 CGImage 构造模拟 `surfaceless` 回读开销（300 帧），以及在独立生产者/消费者双进程（`PID 87661 → 87662`）测量三种跨进程帧传输到 `CAMetalLayer` 呈现的延迟与 CPU 成本（各 300 帧，含 `720 × 1280 → 640 × 448` 在线缩放及内核回收校验）：
 
-| 路径 | 传输+呈现 P50 | 传输+呈现 P95 | 渲染到呈现 P95 | 生产者 CPU/帧 | 消费者 CPU/帧 | 平均 IPC 字节/帧 | 色彩/同步错误 |
+| 路径 | 传输+呈现 P50 | 传输+呈现 P95 | 渲染到呈现 P95 | 生产者 CPU/帧 | 消费者 CPU/帧 | 发送方向应用层字节/帧 | 色彩/同步错误 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Metal 纯 GPU 渲染（单进程基线） | — | — | 0.37 ms（硬件 0.059 ms） | 0.059 ms | — | 0 | 0 |
-| Metal + `surfaceless` Pixman 回读 | — | — | 0.51 ms | 0.273 ms | — | 0（进程内 `3.69 MiB` 读取） | 0 |
+| Metal + 同步回读模拟 | — | — | 0.51 ms | 0.273 ms | — | 0（进程内 `3.52 MiB` 读取） | 0 |
 | **跨进程 `IOSurface` 零拷贝** | **8.00 ms** | **13.82 ms** | **14.17 ms** | **0.220 ms** | **0.447 ms** | **36 B** | **0 / 0** |
 | 跨进程 CPU 回读 + 套接字复制 | 8.03 ms | 14.97 ms | 15.48 ms | 1.695 ms | 2.193 ms | 3,686,436 B | 0 / 0 |
 | 跨进程 `VideoToolbox` H.264 编解码 | 13.62 ms | 28.34 ms | 28.92 ms | 0.868 ms | 0.637 ms | 296 B | 0 / 0 |
 
 关键结论：
-1. **编解码延迟吻合度**：即便全部使用 Apple 硬件 `VideoToolbox` H.264 编解码，`IOSurface` 零拷贝仍将传输+呈现 P95 从 `28.34 ms` 压低至 `13.82 ms`（净省 **`14.52 ms`**）；叠加来宾 Android 软件编码（`media.swcodec` 在三窗下占 `155%` 来宾 CPU）与 ADB 转发缓冲后，正好解释此前实测独立窗口较整屏 Cocoa 高出的 `26.75–37.75 ms` P95 差值。
+1. **测量范围。** 双进程宿主原型中，IOSurface 与 VideoToolbox H.264 两条路径的 P95 分别为 `13.82 ms` 和 `28.34 ms`，差值为 `14.52 ms`。计时截至消费者完成 GPU 命令和中心像素回读。IOSurface 每帧发送 36 B，确认消息 28 B，双向应用层共 64 B。原型未接入 Android 编码器或 ADB。产品中独立窗口与整屏 Cocoa 的 P95 差值，以及采用共享纹理后的来宾 CPU 变化，仍需端到端对照。
 2. **宿主 GPU 暂缓替换默认后端的依据**：QEMU 9.2.3 的 `virtio-gpu-rutabaga.c` 在 `rutabaga_cmd_create_resource_2d` 中未分配 `res->image` 且未接入 `rutabaga` 3D 状态保存，执行 `savevm` 会在 `virtio_gpu_save` 中解引用空指针并丢失 3D 上下文，直接破坏现有 `snapshot live-save/restore`。在三窗滚动已稳定 `≥ 34 fps` 的前提下，保留 SwiftShader 作为默认后端。原始样本位于 `.local-cf/lan-test/gpu-prototype/`，复跑命令见 [`tests/test_shared_texture_proto.py`](tests/test_shared_texture_proto.py)。
