@@ -20,8 +20,11 @@ python3 -B -m unittest discover -s tests -v
 3. If you modify the Go shared gateway under `shared/`, run Go tests with the race detector:
 
 ```sh
-cd shared && go test -race ./...
+go -C shared vet ./...
+go -C shared test -race -count=1 ./...
 ```
+
+The [host CI workflow](.github/workflows/tests.yml) runs Python 3.12 tests and the wheel installation check on both macOS 15 and Ubuntu 24.04. It compiles six native helpers on macOS. The Go job runs vet and race tests on Ubuntu, builds all packages for Linux/arm64, and builds `cmd/lan-relay` for Darwin/arm64. When recording local results, include the host OS, interpreter, skip count and build targets. Record hardware and browser acceptance separately.
 
 ## Hardware / Integration Tests
 
