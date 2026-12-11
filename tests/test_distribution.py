@@ -517,6 +517,114 @@ class DistributionAndDataHomeTests(unittest.TestCase):
             self.assertIn("share/qemu/keymaps/en-us", names)
             self.assertEqual(len(names), len(set(names)))
 
+    def test_absolute_rpaths_use_normalized_system_directory_boundaries(self):
+        for rpath in ("/usr/lib", "/usr/lib/", "/System/Library", "/System/Library/./Frameworks",
+                      "/usr/lib/swift/../swift"):
+            with self.subTest(rpath=rpath):
+                self.assertFalse(package_qemu.is_external_rpath(rpath))
+        for rpath in ("/usr/lib/../../opt/homebrew/lib", "/System/Library/../Volumes",
+                      "/usr/libexec", "/System/LibraryExtras"):
+            with self.subTest(rpath=rpath):
+                self.assertTrue(package_qemu.is_external_rpath(rpath))
+
+    def test_package_qemu_rejects_remaining_external_rpath(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            (stage / "bin").mkdir()
+            for name in package_qemu.KEEP_BINARIES:
+                (stage / "bin" / name).touch()
+            rpath = "/usr/lib/../../opt/homebrew/lib"
+            with patch("package_qemu.otool_deps", return_value=[]), \
+                    patch("package_qemu.otool_rpaths", return_value=[rpath]), \
+                    patch("package_qemu.subprocess.run"):
+                with self.assertRaisesRegex(RuntimeError, "仍包含外部 LC_RPATH") as error:
+                    package_qemu.bundle_and_rewrite_macho(stage, stage)
+                self.assertIn(rpath, str(error.exception))
+
+    def test_package_qemu_rejects_sdl_deps_and_strips_external_rpaths(self):
+        sample_otool_rpath = (
+            "Load command 20\n"
+            "          cmd LC_RPATH\n"
+            "      cmdsize 56\n"
+            "         path /opt/homebrew/Cellar/jpeg-turbo/3.2.1/lib (offset 12)\n"
+            "Load command 21\n"
+            "          cmd LC_RPATH\n"
+            "      cmdsize 56\n"
+            "         path @loader_path/../../../../opt/sdl3/lib (offset 12)\n"
+            "Load command 22\n"
+            "          cmd LC_RPATH\n"
+            "      cmdsize 32\n"
+            "         path @loader_path/../lib (offset 12)\n"
+        )
+        self.assertEqual(
+            package_qemu.parse_otool_rpaths(sample_otool_rpath),
+            [
+                "/opt/homebrew/Cellar/jpeg-turbo/3.2.1/lib",
+                "@loader_path/../../../../opt/sdl3/lib",
+                "@loader_path/../lib",
+            ],
+        )
+        self.assertTrue(package_qemu.is_forbidden_dylib("libSDL2-2.0.0.dylib"))
+        self.assertTrue(package_qemu.is_forbidden_dylib("libSDL3.0.dylib"))
+        self.assertFalse(package_qemu.is_forbidden_dylib("libglib-2.0.0.dylib"))
+        self.assertTrue(package_qemu.is_external_rpath("/opt/homebrew/lib"))
+        self.assertTrue(package_qemu.is_external_rpath("@loader_path/../../../../opt/sdl3/lib"))
+        self.assertTrue(package_qemu.is_external_rpath("relative/lib"))
+        self.assertFalse(package_qemu.is_external_rpath("@loader_path/../lib"))
+        self.assertFalse(package_qemu.is_external_rpath("@loader_path/subprojects/slirp"))
+        self.assertFalse(package_qemu.is_external_rpath("/usr/lib/swift"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = root / "prefix"
+            stage = root / "stage"
+            for base in (prefix, stage):
+                (base / "bin").mkdir(parents=True)
+                (base / "lib").mkdir(parents=True)
+                for name in package_qemu.KEEP_BINARIES:
+                    (base / "bin" / name).write_bytes(b"macho")
+
+            # Linking libSDL2 (e.g. Homebrew sdl2-compat) must fail fast before smoke tests.
+            def deps_with_sdl(path: Path):
+                if path.name == "qemu-system-aarch64":
+                    return ["/opt/homebrew/opt/sdl2/lib/libSDL2-2.0.0.dylib"]
+                return ["/usr/lib/libSystem.B.dylib"]
+
+            with patch("package_qemu.otool_deps", side_effect=deps_with_sdl):
+                with self.assertRaisesRegex(RuntimeError, "libSDL2-2.0.0.dylib.*--disable-sdl"):
+                    package_qemu.bundle_and_rewrite_macho(stage, prefix)
+
+            # External LC_RPATH entries are stripped via install_name_tool -delete_rpath.
+            deleted_rpaths: list[tuple[str, str]] = []
+            rpaths_state: dict[str, list[str]] = {
+                "qemu-system-aarch64": ["/opt/homebrew/lib", "@loader_path/subprojects/slirp"],
+                "qemu-img": ["/opt/homebrew/Cellar/glib/2.90.0/lib", "/usr/lib/../../opt/homebrew/lib",
+                             "/usr/lib", "/System/Library"],
+            }
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:2] == ["install_name_tool", "-delete_rpath"]:
+                    rpath, target = cmd[2], Path(cmd[3]).name
+                    deleted_rpaths.append((target, rpath))
+                    rpaths_state[target].remove(rpath)
+                return MagicMock(returncode=0)
+
+            with patch("package_qemu.otool_deps", return_value=["/usr/lib/libSystem.B.dylib"]), \
+                    patch("package_qemu.otool_rpaths", side_effect=lambda p: list(rpaths_state.get(p.name, []))), \
+                    patch("package_qemu.subprocess.run", side_effect=fake_run):
+                bundled = package_qemu.bundle_and_rewrite_macho(stage, prefix)
+            self.assertEqual(bundled, [])
+            self.assertEqual(
+                deleted_rpaths,
+                [
+                    ("qemu-system-aarch64", "/opt/homebrew/lib"),
+                    ("qemu-img", "/opt/homebrew/Cellar/glib/2.90.0/lib"),
+                    ("qemu-img", "/usr/lib/../../opt/homebrew/lib"),
+                ],
+            )
+            self.assertEqual(rpaths_state["qemu-system-aarch64"], ["@loader_path/subprojects/slirp"])
+            self.assertEqual(rpaths_state["qemu-img"], ["/usr/lib", "/System/Library"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT))
 from cf_paths import data_home  # noqa: E402
 
 SYSTEM_LIB_PREFIXES = ("/usr/lib/", "/System/Library/")
+FORBIDDEN_DYLIB_PREFIXES = ("libsdl2", "libsdl3")
 KEEP_BINARIES = ("qemu-system-aarch64", "qemu-img")
 # Direct-boot + optional EFI ARM64 所需固件与键位表；剔除非 ARM64 架构的大型 EDK2/BIOS 镜像以控制包体。
 DROP_SHARE_PREFIXES = (
@@ -109,6 +110,49 @@ def max_tree_minos(targets: list[Path]) -> str | None:
     return highest
 
 
+def parse_otool_rpaths(output: str) -> list[str]:
+    rpaths = []
+    in_rpath = False
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("cmd "):
+            in_rpath = stripped == "cmd LC_RPATH"
+            continue
+        if in_rpath and stripped.startswith("path "):
+            path_val = stripped.removeprefix("path ").rsplit(" (offset ", 1)[0].strip()
+            if path_val:
+                rpaths.append(path_val)
+    return rpaths
+
+
+def otool_rpaths(binary: Path) -> list[str]:
+    proc = subprocess.run(["otool", "-l", str(binary)], capture_output=True, text=True, check=True)
+    return parse_otool_rpaths(proc.stdout)
+
+
+def is_forbidden_dylib(name: str) -> bool:
+    return name.lower().startswith(FORBIDDEN_DYLIB_PREFIXES)
+
+
+def is_external_rpath(rpath: str) -> bool:
+    if rpath in ("@loader_path", "@executable_path"):
+        return False
+    if rpath.startswith("/"):
+        directory = Path(os.path.normpath(rpath))
+        return not any(directory.is_relative_to(root) for root in SYSTEM_LIB_PREFIXES)
+    for token in ("@loader_path/", "@executable_path/"):
+        if rpath.startswith(token):
+            depth = 0
+            for part in rpath.removeprefix(token).split("/"):
+                if not part or part == ".":
+                    continue
+                depth += -1 if part == ".." else 1
+                if depth < -1:
+                    return True
+            return False
+    return True
+
+
 def is_system_lib(dep: str) -> bool:
     return dep.startswith(SYSTEM_LIB_PREFIXES)
 
@@ -176,8 +220,18 @@ def bundle_and_rewrite_macho(stage: Path, prefix: Path) -> list[str]:
                 continue
             if not is_bin and idx == 0 and Path(dep).name == staged_target.name:
                 continue
-            resolved = resolve_dep_path(dep, orig_source, prefix, search_dirs)
             dep_name = Path(dep).name
+            if is_forbidden_dylib(dep_name):
+                raise RuntimeError(
+                    f"打包校验失败：{staged_target.name} 链接了 SDL 动态库 {dep_name}（{dep}）。"
+                    "请使用 --disable-sdl --disable-sdl-image 重新编译 Meta QEMU。"
+                    "setup --build-qemu 会复用已通过版本检查的安装。请在仓库根目录使用空数据目录重新构建并打包：\n"
+                    'qemu_build_home=$(mktemp -d) &&\n'
+                    'env -u QEMU_BINARY_DIR CF_DATA_HOME="$qemu_build_home" python3 -B cfctl.py setup --build-qemu &&\n'
+                    'python3 -B scripts/package_qemu.py --prefix "$qemu_build_home/qemu-install" '
+                    '--out "$qemu_build_home/qemu.tar.gz"'
+                )
+            resolved = resolve_dep_path(dep, orig_source, prefix, search_dirs)
             staged_lib = lib_dir / dep_name
             if dep_name not in bundled:
                 shutil.copy2(resolved, staged_lib)
@@ -200,13 +254,23 @@ def bundle_and_rewrite_macho(stage: Path, prefix: Path) -> list[str]:
                 check=True,
                 capture_output=True,
             )
+        for rpath in otool_rpaths(staged_target):
+            if is_external_rpath(rpath):
+                subprocess.run(
+                    ["install_name_tool", "-delete_rpath", rpath, str(staged_target)],
+                    check=True,
+                    capture_output=True,
+                )
 
-    # Verify zero non-system / non-@loader_path dependencies remain across all binaries and dylibs.
+    # Verify zero non-system / non-@loader_path dependencies and zero external rpaths remain.
     for target in [*(bin_dir / n for n in KEEP_BINARIES), *bundled.values()]:
         for dep in otool_deps(target):
             if is_system_lib(dep) or dep.startswith("@loader_path/"):
                 continue
             raise RuntimeError(f"打包校验失败：{target.name} 仍包含外部绝对依赖 {dep}")
+        for rpath in otool_rpaths(target):
+            if is_external_rpath(rpath):
+                raise RuntimeError(f"打包校验失败：{target.name} 仍包含外部 LC_RPATH {rpath}")
 
     return sorted(bundled)
 

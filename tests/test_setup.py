@@ -407,6 +407,8 @@ class SetupTests(unittest.TestCase):
                         for path in (cmd[0], str(kwargs["cwd"])):
                             self.assertNotRegex(path, r"[\s:]")
                         self.assertIn(f"--prefix={qbin.parent}", cmd)
+                        self.assertIn("--disable-sdl", cmd)
+                        self.assertIn("--disable-sdl-image", cmd)
                     if cmd[0].endswith("patch") and "--dry-run" in cmd:
                         return MagicMock(returncode=1)
                     return MagicMock(returncode=0, stdout="", stderr="")

@@ -656,6 +656,8 @@ def _compile_qemu(workspace, prefix, git_bin, patch_bin, make_bin, keep_build):
         "--target-list=aarch64-softmmu",
         "--enable-hvf",
         "--enable-cocoa",
+        "--disable-sdl",
+        "--disable-sdl-image",
         "--enable-vhost-user",
         "--enable-slirp",
         "--enable-tools",
