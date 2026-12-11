@@ -1,0 +1,66 @@
+name: Build relocatable Meta QEMU (darwin-arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional GitHub Release tag to upload assets to (leave empty for artifact-only)
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  package-qemu:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Install QEMU build dependencies
+        run: brew install ninja pkgconf glib pixman
+
+      - name: Build Meta QEMU 9.2.3 from pinned commit
+        env:
+          CF_DATA_HOME: ${{ runner.temp }}/cf-dist
+        run: |
+          python3 -B - <<'PY'
+          import setup_env
+          brew = setup_env.check_brew()
+          info = setup_env.build_meta_qemu(brew, install_deps=False)
+          print(info)
+          PY
+
+      - name: Package relocatable QEMU tarball & AOSP tools
+        env:
+          CF_DATA_HOME: ${{ runner.temp }}/cf-dist
+        run: |
+          mkdir -p dist
+          python3 -B scripts/package_qemu.py \
+            --prefix "$CF_DATA_HOME/qemu-install" \
+            --out "dist/cuttlefish-qemu-9.2.3-5bcef396b9e1-darwin-arm64.tar.gz"
+          python3 -B - <<'PY'
+          import setup_env
+          setup_env.ensure_aosp_tools()
+          PY
+          python3 -B scripts/package_aosp_tools.py \
+            --aosp "$CF_DATA_HOME/aosp-volume/aosp" \
+            --out "dist/cuttlefish-aosp-tools-android-16.0.0_r1.tar.gz"
+          ls -lh dist
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: cuttlefish-dist-darwin-arm64
+          path: dist/*
+          retention-days: 14
+
+      - name: Upload to GitHub Release (optional)
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: gh release upload "$RELEASE_TAG" dist/* --clobber

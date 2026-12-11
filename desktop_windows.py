@@ -196,7 +196,7 @@ def _default_menubar_device(existing_app=None):
 def _menubar_config(device_name=None, existing_app=None):
     resolved_device = device_name or _default_menubar_device(existing_app)
     extra_env = {}
-    for key in ("QEMU_BINARY_DIR", "CF_INSTANCE_HOME"):
+    for key in ("CF_DATA_HOME", "QEMU_BINARY_DIR", "CF_INSTANCE_HOME"):
         val = os.environ.get(key)
         if val:
             extra_env[key] = val

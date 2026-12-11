@@ -13,10 +13,11 @@ import tempfile
 import time
 import uuid
 
+from cf_paths import data_home
 from phone import ROOT, QEMU, disk_directory, persistent_disk, vm_running
 from prepare_phone import MIB, write_disk
 
-LOCAL = (ROOT / ".local-cf").resolve()
+LOCAL = data_home(root=ROOT)
 BUILTINS = {"original": (LOCAL / "aosp-volume/phone", 16521),
             "recovered": (LOCAL / "phone-recovered", 16522)}
 BASE = ("kernel", "initrd", "system.qcow2")

@@ -144,8 +144,9 @@ def prepare(archive, aosp, destination, unpacker, qemu_img, expected_sha256=None
 
 
 if __name__ == "__main__":
+    from cf_paths import data_home, qemu_bin_dir
     parser = argparse.ArgumentParser(description=__doc__)
-    base = ROOT / ".local-cf/aosp-volume"
+    base = data_home(root=ROOT) / "aosp-volume"
     parser.add_argument("archive", type=Path)
     parser.add_argument("destination", type=Path, help="新的实例目录，其父目录必须存在")
     parser.add_argument("--aosp", type=Path, default=base / "aosp")
@@ -154,7 +155,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.destination.exists():
         parser.error("目标目录已存在，保留其中的设备数据。请指定新目录。")
-    tools = Path(os.environ.get("QEMU_BINARY_DIR", ROOT / ".local-cf/qemu-install/bin"))
+    tools = qemu_bin_dir(root=ROOT)
     unpacker = args.unpack_bootimg or args.aosp / "system/tools/mkbootimg/unpack_bootimg.py"
     prepare(args.archive, args.aosp.resolve(), args.destination.resolve(), unpacker.resolve(),
             (tools / "qemu-img").resolve(), args.sha256)

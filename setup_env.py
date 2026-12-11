@@ -1,5 +1,6 @@
 """一键检查 Mac/Linux 运行环境、引导或自动安装依赖、构建 Meta QEMU、下载镜像、生成 Cuttlefish.app 并组装直启实例。"""
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -7,9 +8,11 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 
+from cf_paths import default_user_data_home, legacy_data_home
 from desktop_windows import (
     MENUBAR_APP_NAME,
     find_binary,
@@ -18,29 +21,41 @@ from desktop_windows import (
     window_helper,
 )
 from instance_store import BUILTINS, LOCAL, devices, home, register_instance, valid_name
-from phone import QEMU, ROOT, disk_directory, persistent_disk
+from phone import QEMU, ROOT, disk_directory, persistent_disk, vm_running
 from prepare_phone import prepare
 
+DIST_MANIFEST_PATH = ROOT / "manifests/dist.json"
+
+
+def load_dist_manifest(path=DIST_MANIFEST_PATH):
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+_DIST = load_dist_manifest()
 MIN_FREE_GIB = 16
 # 构建 14781626 的压缩包约为 997.8 MiB。
-GUEST_DOWNLOAD_GIB = 1
+GUEST_DOWNLOAD_GIB = int(_DIST["guest_image"].get("min_download_gib", 1))
+PREBUILT_QEMU_GIB = 1
 BREW_INSTALL_URL = "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh"
 SCRCPY_RELEASE_URL = "https://github.com/Genymobile/scrcpy/blob/v5.0.1/doc/macos.md"
-QEMU_REPO = "https://github.com/facebookincubator/qemu-wearables.git"
-QEMU_COMMIT = "5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a"
+QEMU_REPO = _DIST["qemu"]["repo"]
+QEMU_COMMIT = _DIST["qemu"]["commit"]
 QEMU_BUILD_FORMULAE = ("ninja", "pkgconf", "glib", "pixman")
-AOSP_TOOLS_TAG = "android-16.0.0_r1"
-AOSP_TOOL_REPOS = (
-    ("external/avb", "https://android.googlesource.com/platform/external/avb", "avbtool.py"),
-    ("system/tools/mkbootimg", "https://android.googlesource.com/platform/system/tools/mkbootimg", "unpack_bootimg.py"),
+DEFAULT_QEMU_ARCHIVE_FILENAME = _DIST["qemu"]["darwin_arm64"]["filename"]
+DEFAULT_QEMU_ARCHIVE_SHA256 = _DIST["qemu"]["darwin_arm64"]["sha256"]
+DEFAULT_QEMU_ARCHIVE_URLS = tuple(_DIST["qemu"]["darwin_arm64"]["urls"])
+AOSP_TOOLS_TAG = _DIST["aosp_tools"]["tag"]
+AOSP_TOOL_REPOS = tuple(
+    (entry["rel"], entry["url"], entry["marker"]) for entry in _DIST["aosp_tools"]["repos"]
 )
-DEFAULT_GUEST_BUILD = "14781626"
-DEFAULT_GUEST_FILENAME = f"aosp_cf_arm64_only_phone-img-{DEFAULT_GUEST_BUILD}.zip"
-DEFAULT_GUEST_URL = (
-    f"https://ci.android.com/builds/submitted/{DEFAULT_GUEST_BUILD}"
-    f"/aosp_cf_arm64_only_phone-userdebug/latest/raw/{DEFAULT_GUEST_FILENAME}"
-)
-DEFAULT_GUEST_SHA256 = "e6bdd6ec3a3e20112bccc477a24b397fec3cb78e8aef5390bdddc8f12f77467b"
+DEFAULT_AOSP_TOOLS_FILENAME = _DIST["aosp_tools"]["archive_filename"]
+DEFAULT_AOSP_TOOLS_SHA256 = _DIST["aosp_tools"]["archive_sha256"]
+DEFAULT_AOSP_TOOLS_URLS = tuple(_DIST["aosp_tools"]["archive_urls"])
+DEFAULT_GUEST_BUILD = _DIST["guest_image"]["build"]
+DEFAULT_GUEST_FILENAME = _DIST["guest_image"]["filename"]
+DEFAULT_GUEST_URLS = tuple(_DIST["guest_image"]["urls"])
+DEFAULT_GUEST_URL = DEFAULT_GUEST_URLS[0]
+DEFAULT_GUEST_SHA256 = _DIST["guest_image"]["sha256"]
 
 
 def first_line(cmd, timeout=5):
@@ -290,8 +305,81 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def ensure_aosp_tools(aosp_dir=None):
+def _safe_extract_tar(archive_path, dest_dir):
+    dest_root = Path(dest_dir).resolve()
+    with tarfile.open(archive_path, "r:*") as tar:
+        members = tar.getmembers()
+        for member in members:
+            member_path = Path(member.name)
+            if member_path.is_absolute() or ".." in member_path.parts:
+                raise ValueError(f"压缩包包含非法路径：{member.name}")
+            if member.isdev() or member.isfifo():
+                raise ValueError(f"压缩包包含不支持的特殊文件：{member.name}")
+            target = (dest_root / member_path).resolve()
+            if target != dest_root and dest_root not in target.parents:
+                raise ValueError(f"压缩包路径越界：{member.name}")
+            if member.issym() or member.islnk():
+                link_base = target.parent if member.issym() else dest_root
+                link_target = (link_base / member.linkname).resolve()
+                if link_target != dest_root and dest_root not in link_target.parents:
+                    raise ValueError(f"压缩包链接越界：{member.name} -> {member.linkname}")
+        tar.extractall(dest_root, members=members)
+
+
+def _download_file_from_urls(urls, part_path, *, expected_sha256, label, timeout=1800):
+    curl_bin = find_binary("curl")
+    if not curl_bin:
+        raise RuntimeError(f"缺少 curl，无法自动下载{label}")
+    expected = expected_sha256.lower() if expected_sha256 else None
+    part = Path(part_path)
+    last_error = None
+    for index, url in enumerate(urls):
+        has_more = index + 1 < len(urls)
+        resuming = part.is_file() and part.stat().st_size > 0
+        if resuming:
+            print(f"[setup] 继续断点下载{label}（已下载 {part.stat().st_size // (1024 ** 2)} MiB）: {url}",
+                  file=sys.stderr, flush=True)
+        else:
+            print(f"[setup] 正在下载{label}: {url}", file=sys.stderr, flush=True)
+        cmd = [curl_bin, "-fL", "--retry", "2", "-o", str(part), url]
+        if resuming:
+            cmd[2:2] = ["-C", "-"]
+        proc = subprocess.run(cmd, stdout=sys.stderr, stderr=sys.stderr, timeout=timeout)
+        if proc.returncode == 33 and resuming:
+            print("[setup] 服务器不支持断点续传或临时文件偏移无效，改为重新完整下载...", file=sys.stderr, flush=True)
+            part.unlink(missing_ok=True)
+            resuming = False
+            proc = subprocess.run(
+                [curl_bin, "-fL", "--retry", "2", "-o", str(part), url],
+                stdout=sys.stderr,
+                stderr=sys.stderr,
+                timeout=timeout,
+            )
+        if proc.returncode != 0:
+            last_error = RuntimeError(
+                f"下载{label}失败（curl 退出码 {proc.returncode}）；已保留未完成文件 {part}，再次运行可断点续传"
+            )
+            if has_more:
+                if proc.returncode == 22:
+                    part.unlink(missing_ok=True)
+                print(f"[setup] 当前镜像源失败（exit {proc.returncode}），切换备用源...", file=sys.stderr, flush=True)
+                continue
+            raise last_error
+        actual = sha256_file(part)
+        if expected is not None and actual != expected:
+            part.unlink(missing_ok=True)
+            last_error = ValueError(f"下载的{label} SHA-256 不符：期望 {expected}，实际 {actual}")
+            if has_more:
+                print("[setup] 当前镜像源校验不符，切换备用源...", file=sys.stderr, flush=True)
+                continue
+            raise last_error
+        return actual, url, resuming
+    raise last_error or RuntimeError(f"没有可用的{label}下载地址")
+
+
+def ensure_aosp_tools(aosp_dir=None, *, archive_urls=None, archive_sha256=None):
     base = (Path(aosp_dir) if aosp_dir is not None else (LOCAL / "aosp-volume/aosp")).resolve()
+    missing = []
     results = []
     for rel, repo_url, marker in AOSP_TOOL_REPOS:
         target = base / rel
@@ -300,9 +388,51 @@ def ensure_aosp_tools(aosp_dir=None):
             continue
         if target.exists():
             raise RuntimeError(f"AOSP 工具目录已存在但缺少 {marker}：{target}，请清理后重试或通过 --aosp 指定有效目录")
-        git_bin = find_binary("git")
-        if not git_bin:
-            raise RuntimeError("缺少 git，无法自动拉取 AOSP 组装工具（external/avb、system/tools/mkbootimg）")
+        missing.append((rel, repo_url, marker, target))
+    if not missing:
+        return results
+
+    mirror_urls = list(archive_urls) if archive_urls is not None else []
+    if not mirror_urls:
+        env_url = os.environ.get("CF_AOSP_TOOLS_URL", "").strip()
+        if env_url:
+            mirror_urls.append(env_url)
+        mirror_urls.extend(DEFAULT_AOSP_TOOLS_URLS)
+    mirror_sha = archive_sha256 or os.environ.get("CF_AOSP_TOOLS_SHA256", "").strip() or DEFAULT_AOSP_TOOLS_SHA256
+
+    if mirror_urls and mirror_sha:
+        base.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix=".aosp-tools-", dir=base))
+        try:
+            archive_part = stage / f".{DEFAULT_AOSP_TOOLS_FILENAME}.part"
+            _download_file_from_urls(
+                mirror_urls,
+                archive_part,
+                expected_sha256=mirror_sha,
+                label=f" AOSP 组装工具包 ({AOSP_TOOLS_TAG})",
+                timeout=300,
+            )
+            extract_dir = stage / "extract"
+            extract_dir.mkdir()
+            _safe_extract_tar(archive_part, extract_dir)
+            for rel, _, marker, target in missing:
+                src_comp = extract_dir / rel
+                if not (src_comp / marker).is_file():
+                    raise RuntimeError(f"AOSP 组装工具镜像包缺少 {rel}/{marker}")
+            for rel, _, _, target in missing:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                (extract_dir / rel).rename(target)
+                results.append({"component": rel, "path": str(target), "downloaded": True, "source": "archive"})
+            return results
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
+            print(f"[setup] AOSP 工具镜像包获取失败（{exc}），回退到 git 浅克隆...", file=sys.stderr, flush=True)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+
+    git_bin = find_binary("git")
+    if not git_bin:
+        raise RuntimeError("缺少 git，无法自动拉取 AOSP 组装工具（external/avb、system/tools/mkbootimg）")
+    for rel, repo_url, marker, target in missing:
         target.parent.mkdir(parents=True, exist_ok=True)
         stage = Path(tempfile.mkdtemp(prefix=f".{target.name}-", dir=target.parent))
         clone_dir = stage / target.name
@@ -327,8 +457,8 @@ def ensure_aosp_tools(aosp_dir=None):
     return results
 
 
-def download_guest_image(dest_dir=None, url=DEFAULT_GUEST_URL, filename=DEFAULT_GUEST_FILENAME,
-                         expected_sha256=DEFAULT_GUEST_SHA256):
+def download_guest_image(dest_dir=None, url=None, filename=DEFAULT_GUEST_FILENAME,
+                         expected_sha256=DEFAULT_GUEST_SHA256, *, urls=None):
     expected = expected_sha256.lower()
     guest_dir = (Path(dest_dir) if dest_dir is not None else (LOCAL / "guest")).resolve()
     guest_dir.mkdir(parents=True, exist_ok=True)
@@ -346,39 +476,24 @@ def download_guest_image(dest_dir=None, url=DEFAULT_GUEST_URL, filename=DEFAULT_
             }
         print(f"[setup] 缓存镜像校验值不匹配（{actual}），重新下载...", file=sys.stderr, flush=True)
     _require_disk_space(_check_disk(guest_dir, GUEST_DOWNLOAD_GIB), "下载镜像")
-    curl_bin = find_binary("curl")
-    if not curl_bin:
-        raise RuntimeError("缺少 curl，无法自动下载 Android 镜像")
-    part = guest_dir / f".{filename}.part"
-    resuming = part.is_file() and part.stat().st_size > 0
-    if resuming:
-        print(f"[setup] 继续断点下载 Android 16 CI 镜像（已下载 {part.stat().st_size // (1024 ** 2)} MiB）: {url}",
-              file=sys.stderr, flush=True)
+    if urls is not None:
+        candidate_urls = list(urls)
+    elif url is not None:
+        candidate_urls = [url]
     else:
-        print(f"[setup] 正在下载 Android 16 CI 镜像（构建 {DEFAULT_GUEST_BUILD}）: {url}",
-              file=sys.stderr, flush=True)
-    cmd = [curl_bin, "-fL", "--retry", "2", "-o", str(part), url]
-    if resuming:
-        cmd[2:2] = ["-C", "-"]
-    proc = subprocess.run(cmd, stdout=sys.stderr, stderr=sys.stderr, timeout=1800)
-    if proc.returncode == 33 and resuming:
-        print("[setup] 服务器不支持断点续传或临时文件偏移无效，改为重新完整下载...", file=sys.stderr, flush=True)
-        part.unlink(missing_ok=True)
-        resuming = False
-        proc = subprocess.run(
-            [curl_bin, "-fL", "--retry", "2", "-o", str(part), url],
-            stdout=sys.stderr,
-            stderr=sys.stderr,
-            timeout=1800,
-        )
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"下载 Android 镜像失败（curl 退出码 {proc.returncode}）；已保留未完成文件 {part}，再次运行可断点续传"
-        )
-    actual = sha256_file(part)
-    if actual != expected:
-        part.unlink(missing_ok=True)
-        raise ValueError(f"下载的镜像 SHA-256 不符：期望 {expected}，实际 {actual}")
+        candidate_urls = []
+        env_url = os.environ.get("CF_GUEST_IMAGE_URL", "").strip()
+        if env_url:
+            candidate_urls.append(env_url)
+        candidate_urls.extend(DEFAULT_GUEST_URLS)
+    part = guest_dir / f".{filename}.part"
+    actual, used_url, resuming = _download_file_from_urls(
+        candidate_urls,
+        part,
+        expected_sha256=expected,
+        label=f" Android 16 CI 镜像（构建 {DEFAULT_GUEST_BUILD}）",
+        timeout=1800,
+    )
     part.replace(target)
     return target, {
         "path": str(target),
@@ -386,6 +501,7 @@ def download_guest_image(dest_dir=None, url=DEFAULT_GUEST_URL, filename=DEFAULT_
         "sha256": actual,
         "cached": False,
         "resumed": resuming,
+        "url": used_url,
         "bytes": target.stat().st_size,
     }
 
@@ -536,6 +652,157 @@ def build_meta_qemu(brew, install_deps=False, keep_build=False, *, current=None)
     }
 
 
+def install_prebuilt_qemu(*, archive=None, urls=None, expected_sha256=None, current=None):
+    """从本地或远端可重定位 tar.gz 安装预编译 Meta QEMU 9.2.3（带 SHA-256 校验与原子切换）。"""
+    if sys.platform != "darwin":
+        raise ValueError("预编译 Meta QEMU 当前仅支持 Apple Silicon macOS")
+    if current is None:
+        current = check_qemu()
+    if current.get("ok"):
+        return {
+            "ok": True,
+            "skipped": True,
+            "prebuilt": True,
+            "dir": current["dir"],
+            "version": current.get("version"),
+        }
+
+    prefix = QEMU.parent if QEMU.name == "bin" else QEMU
+    _require_disk_space(_check_disk(LOCAL, PREBUILT_QEMU_GIB), "安装预编译 QEMU")
+    sha_expected = (
+        expected_sha256
+        or os.environ.get("CF_QEMU_ARCHIVE_SHA256", "").strip()
+        or DEFAULT_QEMU_ARCHIVE_SHA256
+    ).lower()
+
+    if archive is not None:
+        archive_path = Path(archive).resolve(strict=True)
+        actual_sha = sha256_file(archive_path)
+        if sha_expected and actual_sha != sha_expected:
+            raise ValueError(f"预编译 QEMU 压缩包 SHA-256 不符：期望 {sha_expected}，实际 {actual_sha}")
+        source_desc = str(archive_path)
+    else:
+        candidate_urls = list(urls) if urls else []
+        if not candidate_urls:
+            env_url = os.environ.get("CF_QEMU_ARCHIVE_URL", "").strip()
+            if env_url:
+                candidate_urls.append(env_url)
+            candidate_urls.extend(DEFAULT_QEMU_ARCHIVE_URLS)
+        if not candidate_urls:
+            raise RuntimeError(
+                "尚未配置预编译 QEMU 下载地址：请传入 --qemu-archive / --qemu-url（或设置 CF_QEMU_ARCHIVE_URL），"
+                "或改用 --build-qemu 本机编译"
+            )
+        if not sha_expected:
+            raise ValueError("从远端下载预编译 QEMU 必须提供 SHA-256 校验值（--qemu-sha256 或 manifests/dist.json）")
+        cache_dir = LOCAL / "cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        archive_path = cache_dir / DEFAULT_QEMU_ARCHIVE_FILENAME
+        if archive_path.is_file() and sha256_file(archive_path) == sha_expected:
+            actual_sha = sha_expected
+            source_desc = str(archive_path)
+        else:
+            part = cache_dir / f".{DEFAULT_QEMU_ARCHIVE_FILENAME}.part"
+            actual_sha, source_desc, _ = _download_file_from_urls(
+                candidate_urls,
+                part,
+                expected_sha256=sha_expected,
+                label="预编译 Meta QEMU 9.2.3",
+                timeout=600,
+            )
+            part.replace(archive_path)
+
+    prefix.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".stage-qemu-", dir=prefix.parent) as tmp:
+        stage = Path(tmp) / "qemu-install"
+        stage.mkdir()
+        _safe_extract_tar(archive_path, stage)
+        staged_vm = stage / "bin/qemu-system-aarch64"
+        staged_img = stage / "bin/qemu-img"
+        if not staged_vm.is_file() or not staged_img.is_file():
+            raise RuntimeError("预编译 QEMU 压缩包缺少 bin/qemu-system-aarch64 或 bin/qemu-img")
+        xattr_bin = shutil.which("xattr")
+        if xattr_bin:
+            subprocess.run([xattr_bin, "-dr", "com.apple.quarantine", str(stage)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        vm_ver, vm_err = first_line([str(staged_vm), "--version"], timeout=10)
+        if vm_err:
+            raise RuntimeError(f"预编译 qemu-system-aarch64 启动校验失败：{vm_err}")
+        _, img_err = first_line([str(staged_img), "--version"], timeout=10)
+        if img_err:
+            raise RuntimeError(f"预编译 qemu-img 启动校验失败：{img_err}")
+
+        backup = Path(tmp) / "previous-qemu"
+        had_existing = prefix.exists() or prefix.is_symlink()
+        if had_existing:
+            os.replace(prefix, backup)
+        try:
+            os.replace(stage, prefix)
+        except BaseException:
+            if had_existing and backup.exists() and not prefix.exists():
+                os.replace(backup, prefix)
+            raise
+
+    verified = check_qemu()
+    if not verified.get("ok"):
+        raise RuntimeError(f"预编译 QEMU 安装后校验失败：{verified.get('error', '未知错误')}")
+    return {
+        "ok": True,
+        "skipped": False,
+        "prebuilt": True,
+        "dir": verified["dir"],
+        "version": verified.get("version") or vm_ver,
+        "sha256": actual_sha,
+        "source": source_desc,
+    }
+
+
+def migrate_legacy_data(src=None, dst=None):
+    """安全将旧版仓库内 .local-cf 运行数据迁出至系统用户数据目录（如 ~/Library/Application Support/CuttlefishMac）。"""
+    legacy = legacy_data_home(ROOT) if src is None else Path(src)
+    target = default_user_data_home() if dst is None else Path(dst)
+    if legacy.is_symlink():
+        raise RuntimeError(f"旧运行目录是软链接（{legacy} -> {legacy.resolve()}），请手动处理后再迁移")
+    if not legacy.exists():
+        return {"migrated": False, "reason": "legacy_not_found", "source": str(legacy), "destination": str(target)}
+    if legacy.resolve() == target.resolve():
+        return {"migrated": False, "reason": "already_at_destination", "source": str(legacy), "destination": str(target)}
+
+    candidate_instance_dirs = [
+        legacy / "aosp-volume/phone",
+        legacy / "phone-recovered",
+    ]
+    instances_root = legacy / "instances"
+    if instances_root.is_dir():
+        candidate_instance_dirs.extend(p for p in instances_root.iterdir() if p.is_dir())
+    for inst_dir in candidate_instance_dirs:
+        if inst_dir.is_dir() and ((inst_dir / "qemu.pid").exists() or vm_running(inst_dir)):
+            raise RuntimeError(f"实例仍在运行或存在残留 qemu.pid，请先正常关机后再迁移：{inst_dir}")
+
+    entries = sorted(legacy.iterdir(), key=lambda p: p.name)
+    if target.exists():
+        conflicts = [item.name for item in entries if (target / item.name).exists()]
+        if conflicts:
+            raise RuntimeError(f"目标目录 {target} 已存在同名条目：{', '.join(conflicts)}，已取消迁移以避免覆盖")
+
+    target.mkdir(parents=True, exist_ok=True)
+    moved = []
+    for item in entries:
+        shutil.move(str(item), str(target / item.name))
+        moved.append(item.name)
+    try:
+        legacy.rmdir()
+    except OSError:
+        pass
+    return {
+        "migrated": True,
+        "source": str(legacy),
+        "destination": str(target),
+        "moved": moved,
+        "next_step": "python3 -B cfctl.py setup --install-app",
+    }
+
+
 def _build_next_steps(remediations, helpers, ready_instances):
     steps = []
     if any(item["auto_installable"] for item in remediations):
@@ -580,9 +847,22 @@ def _require_disk_space(disk, operation):
 def run_setup(args):
     install_deps = bool(getattr(args, "install_deps", False))
     build_qemu_flag = bool(getattr(args, "build_qemu", False))
+    prebuilt_qemu_flag = bool(getattr(args, "prebuilt_qemu", False))
+    qemu_archive = getattr(args, "qemu_archive", None)
+    qemu_url = getattr(args, "qemu_url", None)
+    qemu_sha256 = getattr(args, "qemu_sha256", None)
+    use_prebuilt_qemu = prebuilt_qemu_flag or qemu_archive is not None or qemu_url is not None
     download_image_flag = bool(getattr(args, "download_image", False))
+    image_url = getattr(args, "image_url", None)
+    migrate_data_flag = bool(getattr(args, "migrate_data", False))
     app_dir = getattr(args, "app_dir", None)
     install_app = bool(getattr(args, "install_app", False)) or app_dir is not None
+
+    if migrate_data_flag:
+        if any((args.check_only, install_deps, build_qemu_flag, use_prebuilt_qemu, download_image_flag,
+                args.image is not None, install_app)):
+            raise ValueError("--migrate-data 请单独执行，迁移完成后再运行 setup --install-app")
+        return migrate_legacy_data()
 
     if args.check_only and args.image is not None:
         raise ValueError("--check-only 不能与 --image 同时使用")
@@ -592,14 +872,22 @@ def run_setup(args):
         raise ValueError("--check-only 不能与 --install-app / --app-dir 同时使用")
     if args.check_only and build_qemu_flag:
         raise ValueError("--check-only 不能与 --build-qemu 同时使用")
+    if args.check_only and use_prebuilt_qemu:
+        raise ValueError("--check-only 不能与 --prebuilt-qemu / --qemu-archive / --qemu-url 同时使用")
     if args.check_only and download_image_flag:
         raise ValueError("--check-only 不能与 --download-image 同时使用")
+    if build_qemu_flag and use_prebuilt_qemu:
+        raise ValueError("--build-qemu 不能与 --prebuilt-qemu / --qemu-archive / --qemu-url 同时使用")
+    if qemu_archive is not None and qemu_url is not None:
+        raise ValueError("--qemu-archive 与 --qemu-url 不能同时使用")
     if download_image_flag and args.image is not None:
         raise ValueError("--download-image 不能与 --image 同时使用")
     if install_deps and sys.platform != "darwin":
         raise ValueError("--install-deps 仅支持 macOS（通过 Homebrew 安装依赖）")
     if build_qemu_flag and sys.platform != "darwin":
         raise ValueError("--build-qemu 仅支持 macOS")
+    if use_prebuilt_qemu and sys.platform != "darwin":
+        raise ValueError("预编译 QEMU 当前仅支持 Apple Silicon macOS")
     if install_app and sys.platform != "darwin":
         raise ValueError("--install-app 仅支持 macOS")
 
@@ -626,6 +914,7 @@ def run_setup(args):
 
     qemu = check_qemu()
     needs_build = build_qemu_flag and not qemu["ok"]
+    needs_prebuilt = use_prebuilt_qemu and not qemu["ok"]
     if needs_build:
         disk = _check_disk(LOCAL)
         _require_disk_space(disk, "构建 QEMU")
@@ -633,7 +922,7 @@ def run_setup(args):
         disk = _check_disk(dest)
         _require_disk_space(disk, "组装镜像")
     elif not needs_build:
-        disk = _check_disk(LOCAL, 0 if build_qemu_flag else MIN_FREE_GIB)
+        disk = _check_disk(LOCAL, PREBUILT_QEMU_GIB if needs_prebuilt else (0 if (build_qemu_flag or use_prebuilt_qemu) else MIN_FREE_GIB))
 
     brew = check_brew()
     adb = check_adb()
@@ -650,6 +939,14 @@ def run_setup(args):
     qemu_build_info = None
     if build_qemu_flag:
         qemu_build_info = build_meta_qemu(brew, install_deps=install_deps, current=qemu)
+        qemu = check_qemu()
+    elif use_prebuilt_qemu:
+        qemu_build_info = install_prebuilt_qemu(
+            archive=qemu_archive,
+            urls=[qemu_url] if qemu_url else None,
+            expected_sha256=qemu_sha256,
+            current=qemu,
+        )
         qemu = check_qemu()
 
     if not qemu["ok"]:
@@ -668,7 +965,10 @@ def run_setup(args):
         expected_sha256 = args.sha256
         if download_image_flag:
             expected_sha256 = expected_sha256 or DEFAULT_GUEST_SHA256
-            archive, downloaded_image = download_guest_image(expected_sha256=expected_sha256)
+            dl_kwargs = {"expected_sha256": expected_sha256}
+            if image_url:
+                dl_kwargs["urls"] = [image_url, *DEFAULT_GUEST_URLS]
+            archive, downloaded_image = download_guest_image(**dl_kwargs)
         else:
             archive = args.image.resolve(strict=True)
         aosp = (args.aosp or (LOCAL / "aosp-volume/aosp")).resolve()
@@ -731,6 +1031,7 @@ def run_setup(args):
 
     report = {
         "ready": len(issues) == 0,
+        "data_home": str(LOCAL),
         "platform": {"system": sys.platform, "machine": platform.machine(), "python": platform.python_version()},
         "checks": checks,
         "instances": instances,

@@ -12,12 +12,13 @@ import sys
 import tempfile
 from zipfile import ZipFile
 
-from prepare_phone import MIB, write_disk
+from cf_paths import data_home, qemu_bin_dir
+from prepare_phone import MIB, find_lz4, write_disk
 
 
 def main():
     root = Path(__file__).resolve().parent
-    local = root / ".local-cf"
+    local = data_home(root=root)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("guest_zip", type=Path)
     parser.add_argument("--unpack-bootimg", type=Path,
@@ -34,8 +35,9 @@ def main():
     unpacker = args.unpack_bootimg.resolve()
     if not unpacker.is_file():
         parser.error("请用 --unpack-bootimg 指定 AOSP 的 unpack_bootimg.py")
-    qbin = Path(os.environ.get("QEMU_BINARY_DIR", local / "qemu-install/bin"))
-    if not (qbin / "qemu-system-aarch64").is_file() or not shutil.which("lz4"):
+    qbin = qemu_bin_dir(data_dir=local)
+    lz4_bin = find_lz4()
+    if not (qbin / "qemu-system-aarch64").is_file() or not lz4_bin:
         parser.error("需要 Meta qemu-system-aarch64 和 lz4")
 
     # 将临时镜像保存在输入 ZIP 所在卷，保持相同的空间限额。
@@ -53,7 +55,7 @@ def main():
         with rd.open("wb") as out:
             for fragment in sorted((work / "vendor_boot").glob("vendor_ramdisk[0-9]*")) + [
                     work / "init_boot/ramdisk"]:
-                subprocess.run(["lz4", "-dc", str(fragment)], stdout=out, check=True)
+                subprocess.run([lz4_bin, "-dc", str(fragment)], stdout=out, check=True)
             config = (work / "vendor_boot/bootconfig").read_bytes()
             if args.fastboot_port:
                 config += b"\nandroidboot.boot_devices=4010000000.pcie,3f000000.pcie\nandroidboot.slot_suffix=_a\n"

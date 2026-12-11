@@ -23,6 +23,7 @@ cfctl = "cfctl:main"
 py-modules = [
   "apply_sparse",
   "cf_api",
+  "cf_paths",
   "cfctl",
   "cvd_host",
   "cvd_snapshot",

@@ -644,9 +644,21 @@ def parser(add_help=True):
     setup_cmd.add_argument("--install-deps", action="store_true",
                            help="macOS：自动通过 Homebrew 安装缺失依赖（adb、scrcpy、lz4，及缺失的构建依赖）")
     setup_cmd.add_argument("--build-qemu", action="store_true",
-                           help="macOS：拉取固定提交并构建 Meta QEMU 9.2.3 至 .local-cf/qemu-install（已就绪时跳过）")
+                           help="macOS：拉取固定提交并构建 Meta QEMU 9.2.3 至数据目录/qemu-install（已就绪时跳过）")
+    setup_cmd.add_argument("--prebuilt-qemu", action="store_true",
+                           help="macOS ARM64：从预编译镜像包安装 Meta QEMU 9.2.3（免本机编译）")
+    setup_cmd.add_argument("--qemu-archive", type=Path,
+                           help="macOS ARM64：从本地预编译 Meta QEMU tar.gz 安装")
+    setup_cmd.add_argument("--qemu-url",
+                           help="macOS ARM64：指定预编译 Meta QEMU tar.gz 下载地址")
+    setup_cmd.add_argument("--qemu-sha256",
+                           help="配合 --prebuilt-qemu / --qemu-archive / --qemu-url 使用：校验预编译包 SHA-256")
     setup_cmd.add_argument("--download-image", action="store_true",
                            help="自动下载并校验默认 Android 16 CI 设备镜像 ZIP（构建 14781626，已缓存时复用）")
+    setup_cmd.add_argument("--image-url",
+                           help="配合 --download-image 使用：优先尝试的镜像源 URL（失败自动回退默认源）")
+    setup_cmd.add_argument("--migrate-data", action="store_true",
+                           help="将仓库内旧版 .local-cf 运行数据安全迁移至系统用户数据目录")
     setup_cmd.add_argument("--install-app", action="store_true",
                            help="macOS：将生成的 Cuttlefish.app 同步安装至 ~/Applications（或 --app-dir）")
     setup_cmd.add_argument("--app-dir", type=Path,
@@ -656,7 +668,7 @@ def parser(add_help=True):
     setup_cmd.add_argument("--port", type=int, help="配合 --name 使用：指定本机 ADB 端口")
     setup_cmd.add_argument("--dest", type=Path, help="配合 --image / --download-image 使用：组装到指定目录")
     setup_cmd.add_argument("--sha256", help="配合 --image / --download-image 使用：校验设备 ZIP 的 SHA-256")
-    setup_cmd.add_argument("--aosp", type=Path, help="配合 --image / --download-image 使用：AOSP 源码目录（默认 .local-cf/aosp-volume/aosp）")
+    setup_cmd.add_argument("--aosp", type=Path, help="配合 --image / --download-image 使用：AOSP 源码目录（默认数据目录/aosp-volume/aosp）")
     setup_cmd.add_argument("--unpack-bootimg", type=Path, help="配合 --image / --download-image 使用：unpack_bootimg.py 路径")
     window = actions("window", "open list close launcher edit paste status menubar")
     window["launcher"].add_argument("--search", default="", help="筛选包名")

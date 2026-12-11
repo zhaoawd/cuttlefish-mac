@@ -12,10 +12,13 @@ import stat
 import subprocess
 import time
 
+from cf_paths import data_home, qemu_bin_dir
+
 
 ROOT = Path(__file__).resolve().parent
-PHONE = Path(os.environ.get("CF_PHONE", ROOT / ".local-cf/aosp-volume/phone")).resolve()
-QEMU = Path(os.environ.get("QEMU_BINARY_DIR", ROOT / ".local-cf/qemu-install/bin"))
+DATA_HOME = data_home(root=ROOT)
+PHONE = Path(os.environ.get("CF_PHONE", DATA_HOME / "aosp-volume/phone")).resolve()
+QEMU = qemu_bin_dir(data_dir=DATA_HOME)
 ADB_PORT = int(os.environ.get("CF_ADB_PORT", 16521))
 if not 1 <= ADB_PORT <= 65535:
     raise ValueError("CF_ADB_PORT 必须在 1 到 65535 之间。")

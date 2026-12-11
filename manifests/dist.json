@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "release_repo": "zhaoawd/cuttlefish-mac",
+  "guest_image": {
+    "build": "14781626",
+    "filename": "aosp_cf_arm64_only_phone-img-14781626.zip",
+    "sha256": "e6bdd6ec3a3e20112bccc477a24b397fec3cb78e8aef5390bdddc8f12f77467b",
+    "min_download_gib": 1,
+    "urls": [
+      "https://ci.android.com/builds/submitted/14781626/aosp_cf_arm64_only_phone-userdebug/latest/raw/aosp_cf_arm64_only_phone-img-14781626.zip"
+    ]
+  },
+  "aosp_tools": {
+    "tag": "android-16.0.0_r1",
+    "archive_filename": "cuttlefish-aosp-tools-android-16.0.0_r1.tar.gz",
+    "archive_sha256": "",
+    "archive_urls": [],
+    "repos": [
+      {
+        "rel": "external/avb",
+        "url": "https://android.googlesource.com/platform/external/avb",
+        "marker": "avbtool.py"
+      },
+      {
+        "rel": "system/tools/mkbootimg",
+        "url": "https://android.googlesource.com/platform/system/tools/mkbootimg",
+        "marker": "unpack_bootimg.py"
+      }
+    ]
+  },
+  "qemu": {
+    "version": "9.2.3",
+    "repo": "https://github.com/facebookincubator/qemu-wearables.git",
+    "commit": "5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a",
+    "darwin_arm64": {
+      "filename": "cuttlefish-qemu-9.2.3-5bcef396b9e1-darwin-arm64.tar.gz",
+      "sha256": "",
+      "urls": []
+    }
+  }
+}
