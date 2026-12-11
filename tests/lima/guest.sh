@@ -10,7 +10,7 @@ run1="$target/web-crosvm-01"
 run2="$target/web-crosvm-02"
 policy=/sys/kernel/mm/transparent_hugepage/shmem_enabled
 adb_was_absent=0
-mounted=0
+mount_attempted=0
 restore=0
 old_policy=""
 staging=""
@@ -22,6 +22,7 @@ source state.sh
 cleanup() {
   local result=$? pid
   trap - EXIT
+  trap '' HUP INT TERM
   set +e
   if (( ${#children[@]} )); then
     for pid in "${children[@]}"; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done
@@ -38,7 +39,17 @@ cleanup() {
   fi
   if [[ -n $old_policy ]]; then echo "$old_policy" | sudo tee "$policy" >/dev/null || result=1; fi
   if [[ -n $staging && -d $staging ]]; then rm -rf "$staging" || result=1; fi
-  if (( mounted )); then sudo umount "$target" || result=1; fi
+  if (( mount_attempted )) && mountpoint -q "$target"; then
+    local source loops
+    if source=$(findmnt -rn --nofsroot -o SOURCE --mountpoint "$target") &&
+       loops=$(sudo losetup -j "$volume" -n -O NAME) &&
+       [[ -n $source ]] && grep -Fxq -- "$source" <<<"$loops"; then
+      sudo umount "$target" || result=1
+    else
+      echo "无法确认挂载源，保留挂载: $target" >&2
+      result=1
+    fi
+  fi
   if (( restore && ${#active_units[@]} )); then
     systemctl --user start "${active_units[@]}" || result=1
   fi
@@ -53,8 +64,8 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 if ! mountpoint -q "$target"; then
+  mount_attempted=1
   sudo mount -o loop,compress-force=zstd:1 "$volume" "$target"
-  mounted=1
 fi
 export CF_RUN="$run1" CF_RUN_1="$run1" CF_RUN_2="$run2" CF_LINUX_VM_MANAGER=crosvm CF_LINUX_ACCEL=kvm
 listener=$(ss -Hltn 'sport = :5037')

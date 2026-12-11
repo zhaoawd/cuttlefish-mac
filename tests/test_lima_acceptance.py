@@ -137,3 +137,24 @@ else:
         proc = self.run_case('cvd 2 start\nprintf foreign > "$HOME/linux-2"')
         self.assertNotEqual(proc.returncode, 0)
         self.assertEqual((self.home / "linux-2").read_text(), "foreign")
+
+    def test_term_after_mount_before_next_command(self):
+        self.command("findmnt", 'cat "$HOME/mounted"')
+        self.command("sudo", """case $1 in
+  mount) echo "$MOUNT_SOURCE" > "$HOME/mounted"; kill -TERM "$PPID" ;;
+  losetup) echo /dev/loop7 ;;
+  umount) rm "$HOME/mounted" ;;
+  *) exit 2 ;;
+esac""")
+        for source in ("/dev/loop7", "/dev/foreign"):
+            with self.subTest(source=source):
+                (self.home / "mounted").unlink(missing_ok=True)
+                self.env["MOUNT_SOURCE"] = source
+                proc = self.run_case('touch "$HOME/ran"')
+                if source == "/dev/loop7":
+                    self.assertFalse((self.home / "mounted").exists(), proc.stderr)
+                    self.assertEqual(proc.returncode, 143, proc.stderr)
+                else:
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertEqual((self.home / "mounted").read_text().strip(), source)
+                self.assertFalse((self.home / "ran").exists())
