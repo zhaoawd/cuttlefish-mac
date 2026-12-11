@@ -1,5 +1,5 @@
 #!/bin/bash
-cvd 1 start >/dev/null
+cvd 1 start >"$work/start-1.log"
 
 cat > "$work/proxy-accounts.json" <<'JSON'
 [

@@ -16,9 +16,9 @@ if [[ ! -d "$run2/bin" ]]; then
 fi
 
 t0=$SECONDS
-cvd 1 start >/dev/null
+cvd 1 start >"$work/start-1.log"
 t1=$SECONDS
-cvd 2 start >/dev/null
+cvd 2 start >"$work/start-2.log"
 t2=$SECONDS
 
 PATH="$run1/bin:$PATH" python3 -B cfctl.py --json --timeout 30 device list >"$work/list.json"

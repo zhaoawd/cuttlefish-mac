@@ -1,7 +1,7 @@
 #!/bin/bash
 # Ensure both instances are online (reuses running VMs if already started).
-cvd 1 start >/dev/null
-cvd 2 start >/dev/null
+cvd 1 start >"$work/start-1.log"
+cvd 2 start >"$work/start-2.log"
 
 export CF_CLUSTER_NODE_TOKEN="cluster-node-secret-01"
 export CF_CLUSTER_CLIENT_TOKEN="cluster-client-secret-01"
