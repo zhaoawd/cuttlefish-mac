@@ -18,11 +18,11 @@ children=()
 initial_vm=()
 touched_vm=()
 active_units=()
-source state.sh
 cleanup() {
   local result=$? pid
   trap - EXIT
-  trap '' HUP INT TERM
+  trap '' HUP INT TERM PIPE
+  exec 3>&2 2>"$work/cleanup.stderr"
   set +e
   if (( ${#children[@]} )); then
     for pid in "${children[@]}"; do kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; done
@@ -56,6 +56,8 @@ cleanup() {
   if (( result != 0 )); then
     for log in "$work"/*.log; do [[ ! -f $log ]] || tail -8 "$log" >&2; done
   fi
+  cat "$work/cleanup.stderr" >&3 || :
+  cd /
   rm -rf "$work"
   exit "$result"
 }
@@ -63,6 +65,18 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 141' PIPE
+# The host can discard its share as soon as its SSH client exits.
+cp -R . "$work/fixture"
+cd "$work/fixture"
+source ./state.sh
+if [[ ${2:-} == --ssh && $mode != idp ]]; then
+  # sshd can close the channel without signalling a non-PTY command.
+  owner=$$
+  (while IFS= read -r line; do :; done; kill -TERM "$owner") <&0 &
+  children+=("$!")
+  exec </dev/null
+fi
 if ! mountpoint -q "$target"; then
   mount_attempted=1
   sudo mount -o loop,compress-force=zstd:1 "$volume" "$target"

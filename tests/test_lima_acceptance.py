@@ -3,8 +3,10 @@ import importlib.util
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -158,3 +160,37 @@ esac""")
                     self.assertNotEqual(proc.returncode, 0)
                     self.assertEqual((self.home / "mounted").read_text().strip(), source)
                 self.assertFalse((self.home / "ran").exists())
+
+    def test_ssh_hangup_after_host_stage_is_removed(self):
+        self.check_ssh_loss(hangup=True)
+
+    def test_ssh_eof_after_host_stage_is_removed(self):
+        self.check_ssh_loss(hangup=False)
+
+    def check_ssh_loss(self, hangup):
+        # Model the ordering where the host has already discarded its share
+        # before sshd delivers EOF or HUP to the still-running guest.
+        stage = self.home / "host-stage"
+        shutil.copytree(self.fixture, stage)
+        (stage / "multi.sh").write_text(
+            'cvd 1 stop\ncvd 2 start\ntouch "$HOME/entered"\n'
+            'while [[ ! -e "$HOME/end" ]]; do sleep 0.05; done\n'
+        )
+        with subprocess.Popen(["bash", stage / "guest.sh", "multi", "--ssh"], env=self.env,
+                              stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as guest:
+            try:
+                deadline = time.monotonic() + 8
+                while not (self.home / "entered").exists():
+                    self.assertIsNone(guest.poll())
+                    self.assertLess(time.monotonic(), deadline, "guest did not enter scenario")
+                    time.sleep(0.02)
+                shutil.rmtree(stage)
+                guest.stdin.close()
+                if hangup:
+                    guest.send_signal(signal.SIGHUP)
+                status = guest.wait(timeout=6)
+            finally:
+                (self.home / "end").touch()
+                guest.wait(timeout=8)
+            self.assertNotEqual(status, 0)
+            self.assert_initial_state()

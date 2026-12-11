@@ -50,10 +50,16 @@ def run_guest(case, dest, report):
         for port in (8943, 8910, 18991):
             ssh += ["-L", f"127.0.0.1:{port}:127.0.0.1:{port}"]
     ssh += ["lima-cf-qa", "flock", "-n", "-o", "cf-qa-acceptance.lock", "bash",
-            f"/mnt/parity/{dest.name}/guest.sh", case]
+            f"/mnt/parity/{dest.name}/guest.sh", case, "--ssh"]
     if case != "idp":
         with report.open("xb") as out:
-            subprocess.run(ssh, stdout=out, check=True)
+            with subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=out) as guest:
+                try:
+                    status = guest.wait()
+                finally:
+                    guest.stdin.close()
+                if status:
+                    raise subprocess.CalledProcessError(status, ssh)
         return
     with subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
         try:
