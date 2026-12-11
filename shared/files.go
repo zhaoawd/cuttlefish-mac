@@ -25,6 +25,12 @@ type upload struct {
 }
 
 func (c *client) abortUpload() {
+	c.uploadMu.Lock()
+	defer c.uploadMu.Unlock()
+	c.abortUploadLocked()
+}
+
+func (c *client) abortUploadLocked() {
 	if c.upload != nil {
 		c.upload.file.Close()
 		os.Remove(c.upload.file.Name())
@@ -78,7 +84,7 @@ func (s *server) fileCommand(c *client, user, role string, r request) (any, erro
 		// 预留逻辑容量，其他连接检查同一用户的剩余额度时包含这笔上传。
 		c.upload = &upload{file: f, dest: dest, want: r.Size}
 		if err = f.Truncate(r.Size); err != nil {
-			c.abortUpload()
+			c.abortUploadLocked()
 			return nil, err
 		}
 		return true, nil
@@ -89,12 +95,12 @@ func (s *server) fileCommand(c *client, user, role string, r request) (any, erro
 		}
 		data, err := base64.StdEncoding.DecodeString(r.Data)
 		if err != nil || len(data) == 0 || len(data) > 48<<10 || u.written+int64(len(data)) > u.want {
-			c.abortUpload()
+			c.abortUploadLocked()
 			return nil, errors.New("无效的文件分块")
 		}
 		n, err := u.file.Write(data)
 		if err != nil || n != len(data) {
-			c.abortUpload()
+			c.abortUploadLocked()
 			return nil, errors.New("写入安装包失败")
 		}
 		u.written += int64(n)
@@ -104,7 +110,7 @@ func (s *server) fileCommand(c *client, user, role string, r request) (any, erro
 		if u == nil {
 			return nil, errors.New("没有进行中的上传")
 		}
-		defer c.abortUpload()
+		defer c.abortUploadLocked()
 		if u.written != u.want {
 			return nil, errors.New("安装包长度不符")
 		}

@@ -427,3 +427,40 @@ func TestRevokeUserReleasesLeaseEvictsQueueAndReloadsAccounts(t *testing.T) {
 		t.Fatalf("expected Bob evicted from queue and marked revoked: queue=%d revoked=%v", len(s.queue), bob.revoked)
 	}
 }
+
+func TestRevokeDuringUpload(t *testing.T) {
+	admin := &client{name: "admin", role: "admin"}
+	s := &server{node: &node{dir: t.TempDir()}, conns: map[*client]*websocket.Conn{admin: nil}}
+	// Hold the directory lock until the upload has passed authorization.
+	s.filesMu.Lock()
+	uploaded := make(chan error, 1)
+	go func() {
+		_, err := s.handle(admin, request{Action: "upload", Name: "demo.apk", Size: 128})
+		uploaded <- err
+	}()
+	deadline := time.Now().Add(time.Second * 5)
+	for admin.uploadMu.TryLock() {
+		admin.uploadMu.Unlock()
+		if time.Now().After(deadline) {
+			s.filesMu.Unlock()
+			t.Fatal("upload did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	revoked := make(chan int, 1)
+	go func() { revoked <- s.revokeUser(admin.name, "logout") }()
+	s.filesMu.Unlock()
+	if err := <-uploaded; err != nil {
+		t.Fatal(err)
+	}
+	if <-revoked != 1 {
+		t.Fatal("expected one revoked connection")
+	}
+	if _, err := s.handle(admin, request{Action: "finish"}); err == nil {
+		t.Fatal("revoked upload accepted")
+	}
+	files, err := os.ReadDir(s.node.filesFor(admin.name))
+	if err != nil || len(files) != 0 || admin.upload != nil {
+		t.Fatal("upload was not cleaned up", files, err)
+	}
+}

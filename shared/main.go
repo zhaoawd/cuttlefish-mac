@@ -37,6 +37,7 @@ type account struct{ Name, Role, SHA256 string }
 type client struct {
 	name, role string
 	revoked    bool
+	uploadMu   sync.Mutex
 	upload     *upload
 }
 type lease struct {
@@ -185,8 +186,11 @@ func (s *server) handle(c *client, r request) (any, error) {
 		return s.stateLocked(c), nil
 	case "upload", "chunk", "finish", "files", "deleteFile":
 		name, role := c.name, c.role
+		// Reserve the upload state before releasing the authorization lock.
+		c.uploadMu.Lock()
 		s.mu.Unlock()
 		res, err := s.fileCommand(c, name, role, r)
+		c.uploadMu.Unlock()
 		s.mu.Lock()
 		return res, err
 	case "job":
