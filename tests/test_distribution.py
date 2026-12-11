@@ -290,6 +290,16 @@ class DistributionAndDataHomeTests(unittest.TestCase):
         self.assertTrue(package_qemu.should_keep_share_entry("keymaps"))
         self.assertFalse(package_qemu.should_keep_share_entry("edk2-x86_64-code.fd"))
         self.assertFalse(package_qemu.should_keep_share_entry("edk2-riscv-code.fd"))
+        sample_otool_l = (
+            "Load command 9\n"
+            "      cmd LC_BUILD_VERSION\n"
+            "  cmdsize 32\n"
+            " platform 1\n"
+            "    minos 15.0\n"
+            "      sdk 15.4\n"
+        )
+        self.assertEqual(package_qemu.parse_otool_minos(sample_otool_l), "15.0")
+        self.assertLess(package_qemu.version_tuple("15.0"), package_qemu.version_tuple("27.0"))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

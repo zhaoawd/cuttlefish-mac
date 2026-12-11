@@ -7,6 +7,13 @@ on:
         description: Optional GitHub Release tag to upload assets to (leave empty for artifact-only)
         required: false
         default: ""
+  push:
+    branches:
+      - feat/dist-and-data-home
+    paths:
+      - .github/workflows/dist-qemu.yml
+      - scripts/package_qemu.py
+      - scripts/package_aosp_tools.py
 
 permissions:
   contents: write
@@ -41,7 +48,8 @@ jobs:
           mkdir -p dist
           python3 -B scripts/package_qemu.py \
             --prefix "$CF_DATA_HOME/qemu-install" \
-            --out "dist/cuttlefish-qemu-9.2.3-5bcef396b9e1-darwin-arm64.tar.gz"
+            --out "dist/cuttlefish-qemu-9.2.3-5bcef396b9e1-darwin-arm64.tar.gz" \
+            --max-minos 15.9
           python3 -B - <<'PY'
           import setup_env
           setup_env.ensure_aosp_tools()

@@ -83,6 +83,32 @@ def otool_deps(binary: Path) -> list[str]:
     return parse_otool_deps(proc.stdout)
 
 
+def parse_otool_minos(output: str) -> str | None:
+    in_build = False
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("cmd "):
+            in_build = stripped == "cmd LC_BUILD_VERSION"
+            continue
+        if in_build and stripped.startswith("minos "):
+            return stripped.split(None, 1)[1].strip()
+    return None
+
+
+def version_tuple(ver: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in ver.split(".") if part.isdecimal())
+
+
+def max_tree_minos(targets: list[Path]) -> str | None:
+    highest = None
+    for target in targets:
+        proc = subprocess.run(["otool", "-l", str(target)], capture_output=True, text=True, check=True)
+        minos = parse_otool_minos(proc.stdout)
+        if minos and (highest is None or version_tuple(minos) > version_tuple(highest)):
+            highest = minos
+    return highest
+
+
 def is_system_lib(dep: str) -> bool:
     return dep.startswith(SYSTEM_LIB_PREFIXES)
 
@@ -207,7 +233,8 @@ def codesign_staged_tree(stage: Path):
         entitlements.unlink(missing_ok=True)
 
 
-def package_qemu(prefix: Path, output: Path, *, commit: str, version: str = "9.2.3", patch_file: Path | None = None):
+def package_qemu(prefix: Path, output: Path, *, commit: str, version: str = "9.2.3",
+                 patch_file: Path | None = None, max_minos: str | None = None):
     if sys.platform != "darwin" or platform.machine() != "arm64":
         raise RuntimeError("当前仅支持在 Apple Silicon macOS 上打包 darwin-arm64 Meta QEMU")
     prefix = prefix.resolve()
@@ -239,6 +266,12 @@ def package_qemu(prefix: Path, output: Path, *, commit: str, version: str = "9.2
                     shutil.copy2(item, dst)
 
         bundled_libs = bundle_and_rewrite_macho(stage, prefix)
+        all_macho = [*(stage / "bin" / n for n in KEEP_BINARIES), *(stage / "lib" / lib for lib in bundled_libs)]
+        min_macos = max_tree_minos(all_macho)
+        if max_minos and min_macos and version_tuple(min_macos) > version_tuple(max_minos):
+            raise RuntimeError(
+                f"打包校验失败：产物最低 macOS 要求为 {min_macos}，超出允许上限 {max_minos}（请改在 macOS {max_minos} 宿主构建）"
+            )
         codesign_staged_tree(stage)
 
         # Smoke-test the completely self-contained binaries from the temp dir.
@@ -253,6 +286,7 @@ def package_qemu(prefix: Path, output: Path, *, commit: str, version: str = "9.2
             "commit": commit,
             "patch_sha256": patch_sha,
             "arch": "darwin-arm64",
+            "min_macos": min_macos,
             "qemu_version_line": vm_ver,
             "qemu_img_version_line": img_ver,
             "bundled_dylibs": bundled_libs,
@@ -292,9 +326,11 @@ def main():
     parser.add_argument("--commit", default=qemu_meta["commit"], help="QEMU 源码固定提交")
     parser.add_argument("--version", default=qemu_meta["version"], help="QEMU 版本号")
     parser.add_argument("--patch", type=Path, default=ROOT / "patches/qemu-cocoa-quit-trace.patch")
+    parser.add_argument("--max-minos", default=None, help="可选：限制产物允许的最高 minos（如 15.9）")
     args = parser.parse_args()
     manifest, manifest_path = package_qemu(
-        args.prefix, args.out, commit=args.commit, version=args.version, patch_file=args.patch
+        args.prefix, args.out, commit=args.commit, version=args.version,
+        patch_file=args.patch, max_minos=args.max_minos,
     )
     print(json.dumps({"manifest": manifest, "manifest_path": str(manifest_path)}, indent=2, ensure_ascii=False))
 
