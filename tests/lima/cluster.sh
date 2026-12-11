@@ -1,7 +1,7 @@
 #!/bin/bash
 # Ensure both instances are online (reuses running VMs if already started).
-PATH="$run1/bin:$PATH" python3 -B cfctl.py --json --timeout 600 --device linux-1 device start >/dev/null
-PATH="$run2/bin:$PATH" python3 -B cfctl.py --json --timeout 600 --device linux-2 device start >/dev/null
+cvd 1 start >/dev/null
+cvd 2 start >/dev/null
 
 export CF_CLUSTER_NODE_TOKEN="cluster-node-secret-01"
 export CF_CLUSTER_CLIENT_TOKEN="cluster-client-secret-01"

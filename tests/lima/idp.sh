@@ -1,5 +1,5 @@
 #!/bin/bash
-PATH="$run1/bin:$PATH" python3 -B cfctl.py --json --timeout 600 --device linux-1 device start >/dev/null
+cvd 1 start >/dev/null
 
 cat > "$work/proxy-accounts.json" <<'JSON'
 [

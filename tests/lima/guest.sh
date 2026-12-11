@@ -16,6 +16,7 @@ old_policy=""
 staging=""
 children=()
 initial_vm=()
+touched_vm=()
 active_units=()
 source state.sh
 cleanup() {
