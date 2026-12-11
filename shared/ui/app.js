@@ -1,6 +1,7 @@
 "use strict";
 const el = id => document.getElementById(id);
 let socket, serial = 0, lease = "", pc, timer, busy = false, pointer;
+let proxyMode = false, proxyLogoutUrl = "";
 const pending = new Map();
 let offeredAt = 0, retries = 0, refreshAttempts = 0;
 function rpc(action, data = {}) {
@@ -90,15 +91,22 @@ el("login").onsubmit = async event => {
       pending.delete(msg.id);
       if (msg.error) p.reject(new Error(msg.error)); else p.resolve(msg.result);
     };
-    socket.onclose = () => {
+    socket.onclose = event => {
       clearInterval(timer);
       for (const p of pending.values()) p.reject(new Error("控制连接已断开"));
-      pending.clear(); stopMedia(); el("device").hidden = true; form.hidden = false;
+      pending.clear(); stopMedia(); el("device").hidden = true;
+      if (proxyMode) {
+        form.hidden = true;
+        el("identity").textContent = "";
+        el("message").textContent = event?.reason || "身份会话已结束或已撤销，请刷新重新登录";
+        return;
+      }
+      form.hidden = false;
       if (localSession) location.reload();
     };
     const state = await rpc("login", {token});
     localSession = !!token;
-    el("logout").hidden = !localSession;
+    el("logout").hidden = !(localSession || (proxyMode && proxyLogoutUrl));
     form.reset(); form.hidden = true; el("device").hidden = false; el("message").textContent = "";
     if (state.role === "admin") await refreshFiles();
     render(state);
@@ -113,6 +121,12 @@ el("logout").onclick = () => {
   clearInterval(timer);
   stopMedia();
   el("device").hidden = true;
+  if (proxyMode && proxyLogoutUrl) {
+    socket.onclose = null;
+    socket.close(1000);
+    location.assign(proxyLogoutUrl);
+    return;
+  }
   socket.close(1000);
 };
 async function connectMedia(reconnect) {
@@ -220,8 +234,10 @@ el("install").onclick = async () => {
   } catch(e){report(e);} finally{el("install").disabled=false;}
 };
 
-fetch("/auth-mode").then(r=>r.json()).then(({proxy})=>{
+fetch("/auth-mode").then(r=>r.json()).then(({proxy, logoutUrl})=>{
   if (proxy) {
+    proxyMode = true;
+    proxyLogoutUrl = logoutUrl || "";
     el("login").elements.token.required=false;
     el("login").hidden=true;
     el("login").requestSubmit();

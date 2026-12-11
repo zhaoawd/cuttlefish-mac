@@ -74,7 +74,38 @@ python3 -B cfctl.py --timeout 1200 --device linux-1 device start
 
 网关支持由同机身份代理完成登录。代理应先验证团队用户，删除客户端传入的 `X-CF-Verified-User`，再以稳定的账号标识设置该请求头。代理需保留原始 Host 和 WebSocket Upgrade，并在客户端一侧提供 HTTPS。网关从账号清单精确匹配名称和角色。代理模式的清单可只包含 `Name` 和 `Role` 两个字段，角色为 `user` 或 `admin`。
 
-启动时增加 `-proxy-socket /绝对路径/session.sock`。网关在权限为 0700 的私有目录创建 0600 的 Unix 套接字，HTTP 和 WebSocket 仅在该套接字提供服务。代理进程需要访问它的权限。授权网段就绪后，用 `-media-ip` 选择节点的具体 IPv4 地址。如果客户端经地址转换访问，再用 `-advertise-ip` 指定可达的 IPv4 地址，并将 TCP 媒体端口映射到同一端口号。真实团队账号、认证代理会话撤销、客户端到媒体端口的可达性和后端端口隔离需在目标环境验收。
+启动时增加 `-proxy-socket /绝对路径/session.sock`（可选 `-proxy-logout-url /auth/logout`）。网关在权限为 0700 的私有目录创建 0600 的 Unix 套接字，HTTP 和 WebSocket 仅在该套接字提供服务。代理进程需要访问它的权限。授权网段就绪后，用 `-media-ip` 选择节点的具体 IPv4 地址。如果客户端经地址转换访问，再用 `-advertise-ip` 指定可达的 IPv4 地址，并将 TCP 媒体端口映射到同一端口号。
+
+仓库内置标准 OIDC + PKCE（`S256`）认证反向代理 `./cmd/cf-idp-proxy`，可在节点本地终止 HTTPS、完成团队身份源登录、剥离客户端伪造的 `X-CF-Verified-User` / `X-CF-Proxy-Control`，并通过私有 Unix 套接字连接网关；同时提供后台实时撤权端点 `POST /auth/backchannel-revoke`（需 `CF_IDP_REVOKE_TOKEN` Bearer 令牌），触发后立即调用网关私有 `/auth/revoke` 切断目标用户活跃 WebSocket、关闭 WebRTC PeerConnection 并释放控制权租约（无需重启服务；修改账号清单后也可通过私有套接字 `POST /auth/reload-accounts` 热重载并驱逐已移除账号）：
+
+```sh
+(cd shared && CGO_ENABLED=0 go build -o /tmp/cf-idp-proxy ./cmd/cf-idp-proxy)
+CF_IDP_REVOKE_TOKEN="$REVOKE_SECRET" /tmp/cf-idp-proxy \
+  -bind "$SERVER_IP:9443" -cert "$TLS_CERT" -key "$TLS_KEY" \
+  -proxy-socket /run/user/1000/cf-shared/session.sock \
+  -issuer "https://idp.example.internal" -client-id cf-web \
+  -redirect-url "https://$SERVER_IP:9443/auth/callback"
+```
+
+本机 Lima + Playwright Chrome 的 OIDC 登录、WebRTC 串流中 `7 ms` 实时撤权断流、次席接手与登出回归入口为 `bash tests/lima_idp_proxy.sh 新报告.json`。
+
+## 多实例与多宿主集群
+
+同一 Linux 宿主运行多台独立 Cuttlefish 实例时，为每台实例准备独立的运行目录，分别以 `CF_RUN`（或 `CF_RUN_1`）、`CF_RUN_2` … `CF_RUN_<N>`（`1..64`）指向对应目录，`cfctl.py --device linux-<N>` 会自动按实例号分配 `--base_instance_num=<N>`、ADB 端口 `6520+N-1`、`vsock_guest_cid=15+N`、`cvd-<N>` 及独立 WebRTC 信令端口 `8443+N-1`。`cf-shared` 会从 `$CF_RUN/cuttlefish/assembly/cuttlefish_config.json` 自动识别目标设备与信令端口（亦可用 `-device`、`-cvd-id`、`-cvd-webrtc-port` 显式覆盖）。双实例并发与单台重启隔离回归见 `bash tests/lima_multi_instance.sh 新报告.json`。
+
+需要跨多台实例或多台物理宿主做用户隔离放置与节点容灾时，启动协调器 `./cmd/cf-cluster`，并在各 `cf-shared` 节点传入 `-cluster-url` 与 `-node-id`：
+
+```sh
+(cd shared && CGO_ENABLED=0 go build -o /tmp/cf-cluster ./cmd/cf-cluster)
+CF_CLUSTER_NODE_TOKEN="$NODE_TOK" CF_CLUSTER_CLIENT_TOKEN="$CLIENT_TOK" \
+  /tmp/cf-cluster -bind 127.0.0.1:8780 -heartbeat-ttl 15s -max-per-host 2 -min-free-gib 2
+
+CF_CLUSTER_NODE_TOKEN="$NODE_TOK" /path/to/cf-shared -run "$CF_RUN_2" -cfctl "$PWD/cfctl.py" \
+  -accounts /path/to/accounts.json -port 8890 -media-port 8891 \
+  -cluster-url http://127.0.0.1:8780 -node-id host-b -public-url "https://host-b.internal:9444"
+```
+
+客户端或上层入口通过 `POST /api/placements/acquire`（`{"user":"alice"}`）取得满足单宿主并发配额与磁盘余量阈值的粘性实例地址；当某宿主心跳超时或状态异常时，`cf-cluster` 自动将受影响用户的下次请求故障切换至存活宿主（`failover: true`）。本机双节点实机回归见 `bash tests/lima_cluster.sh 新报告.json`。
 
 ## 使用与存储
 

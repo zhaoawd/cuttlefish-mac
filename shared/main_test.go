@@ -310,3 +310,120 @@ func TestOpenNodeIgnoresNonJobJsonFiles(t *testing.T) {
 	}
 	lock.Close()
 }
+
+func TestResolveCVDTargetAndMultiInstanceNodeCommand(t *testing.T) {
+	run := t.TempDir()
+	cfgDir := filepath.Join(run, "cuttlefish", "assembly")
+	if err := os.MkdirAll(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := `{
+		"webrtc_sig_server_port": 8443,
+		"instances": {
+			"2": {
+				"webrtc_device_id": "cvd-2",
+				"webrtc_start_sig_server": true
+			}
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(cfgDir, "cuttlefish_config.json"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dev, cvdID, port, err := resolveCVDTarget(run, "", "", 0)
+	if err != nil || dev != "linux-2" || cvdID != "cvd-2" || port != 8444 {
+		t.Fatalf("resolveCVDTarget = (%q, %q, %d, %v), want (linux-2, cvd-2, 8444, nil)", dev, cvdID, port, err)
+	}
+	if _, _, _, err = resolveCVDTarget(run, "linux-1", "", 0); err == nil {
+		t.Fatal("expected mismatch error when -device linux-1 points at assembled instance 2")
+	}
+
+	cli := filepath.Join(t.TempDir(), "fake_cfctl.py")
+	script := `import json, os, sys
+dev = sys.argv[sys.argv.index("--device") + 1]
+ok = (dev == "linux-2" and os.environ.get("CF_RUN") == ` + "`" + `"` + run + `"` + "`" + `[1:-1])
+print(json.dumps({"ok": ok, "result": {"host_running": True, "boot_completed": ok}}))
+`
+	// Write clean python script verifying both --device linux-2 and CF_RUN env var.
+	script = "import json, os, sys\n" +
+		"dev = sys.argv[sys.argv.index('--device') + 1]\n" +
+		"ok = (dev == 'linux-2' and os.environ.get('CF_RUN') == '" + run + "')\n" +
+		"print(json.dumps({'ok': ok, 'result': {'host_running': True, 'boot_completed': ok}}))\n"
+	if err := os.WriteFile(cli, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	n := &node{run: run, cli: cli, device: dev}
+	n.check()
+	if n.health != "在线" {
+		t.Fatalf("node health = %q, want 在线", n.health)
+	}
+}
+
+func TestRevokeUserReleasesLeaseEvictsQueueAndReloadsAccounts(t *testing.T) {
+	dir := t.TempDir()
+	accPath := filepath.Join(dir, "accounts.json")
+	initial := `[{"Name":"alice","Role":"user"},{"Name":"bob","Role":"user"},{"Name":"admin","Role":"admin"}]`
+	if err := os.WriteFile(accPath, []byte(initial), 0600); err != nil {
+		t.Fatal(err)
+	}
+	users, err := parseAccounts([]byte(initial), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &server{
+		ttl:          time.Minute,
+		proxyAuth:    true,
+		accountsPath: accPath,
+		users:        users,
+		conns:        make(map[*client]*websocket.Conn),
+	}
+	alice := &client{name: "alice", role: "user"}
+	bob := &client{name: "bob", role: "user"}
+	s.conns[alice] = nil
+	s.conns[bob] = nil
+
+	if _, err := s.handle(alice, request{Action: "acquire"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.handle(bob, request{Action: "enqueue"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Revoke Alice via private proxy control handler -> releases lease and blocks subsequent RPCs.
+	req := httptest.NewRequest(http.MethodPost, "/auth/revoke", strings.NewReader(`{"user":"alice","reason":"idp_revoked"}`))
+	req.Header.Set("X-CF-Proxy-Control", "1")
+	rec := httptest.NewRecorder()
+	s.proxyRevokeHandler(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("proxyRevokeHandler status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if s.current != nil {
+		t.Fatal("expected Alice's active lease to be released upon revocation")
+	}
+	if _, err := s.handle(alice, request{Action: "status"}); err == nil {
+		t.Fatal("revoked client was still allowed to execute RPC")
+	}
+
+	// Unprivileged caller without X-CF-Proxy-Control is rejected with 403.
+	unprivReq := httptest.NewRequest(http.MethodPost, "/auth/revoke", strings.NewReader(`{"user":"bob"}`))
+	unprivRec := httptest.NewRecorder()
+	s.proxyRevokeHandler(unprivRec, unprivReq)
+	if unprivRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without control header, got %d", unprivRec.Code)
+	}
+
+	// Remove Bob from accounts.json and reload -> Bob is evicted from queue and active conns!
+	afterRemove := `[{"Name":"admin","Role":"admin"}]`
+	if err := os.WriteFile(accPath, []byte(afterRemove), 0600); err != nil {
+		t.Fatal(err)
+	}
+	reloadReq := httptest.NewRequest(http.MethodPost, "/auth/reload-accounts", nil)
+	reloadReq.Header.Set("X-CF-Proxy-Control", "1")
+	reloadRec := httptest.NewRecorder()
+	s.proxyReloadAccountsHandler(reloadRec, reloadReq)
+	if reloadRec.Code != http.StatusOK {
+		t.Fatalf("reload failed: %d %s", reloadRec.Code, reloadRec.Body.String())
+	}
+	if len(s.queue) != 0 || !bob.revoked {
+		t.Fatalf("expected Bob evicted from queue and marked revoked: queue=%d revoked=%v", len(s.queue), bob.revoked)
+	}
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,6 +36,7 @@ var ui embed.FS
 type account struct{ Name, Role, SHA256 string }
 type client struct {
 	name, role string
+	revoked    bool
 	upload     *upload
 }
 type lease struct {
@@ -44,11 +47,19 @@ type lease struct {
 	media      *mediaSession
 }
 type server struct {
+	runDir         string
+	deviceName     string
+	cvdID          string
+	cvdWebRTCPort  int
+	explicitCVD    bool
 	sourceGrace    time.Duration
 	nextColdOffer  time.Time
 	idleSource     *mediaSource
 	idleGeneration uint64
 	proxyAuth      bool
+	proxyLogoutURL string
+	accountsPath   string
+	conns          map[*client]*websocket.Conn
 	node           *node
 	mu             sync.Mutex
 	filesMu        sync.Mutex
@@ -112,6 +123,9 @@ func (s *server) expireLocked() {
 }
 func (s *server) stateLocked(c *client) map[string]any {
 	value := map[string]any{"user": c.name, "role": c.role, "owner": "", "mine": false, "ttlMs": s.ttl.Milliseconds()}
+	if s.deviceName != "" {
+		value["device"] = s.deviceName
+	}
 	value["sourceGraceMs"] = s.sourceGrace.Milliseconds()
 	value["position"] = slices.Index(s.queue, c) + 1
 	value["waiting"] = len(s.queue)
@@ -147,6 +161,9 @@ func (s *server) handle(c *client, r request) (any, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expireLocked()
+	if c.revoked {
+		return nil, errors.New("身份会话已撤销")
+	}
 	if r.Action == "login" && c.name != "" {
 		return s.stateLocked(c), nil
 	}
@@ -389,6 +406,153 @@ func (s *server) removeWaiter(c *client) {
 	}
 }
 
+func parseAccounts(data []byte, proxyAuth bool) ([]account, error) {
+	var users []account
+	if err := json.Unmarshal(data, &users); err != nil {
+		return nil, err
+	}
+	if len(users) == 0 {
+		return nil, errors.New("账号列表为空")
+	}
+	names := map[string]bool{}
+	hashes := map[string]bool{}
+	for _, a := range users {
+		d, err := hex.DecodeString(a.SHA256)
+		invalidKey := err != nil || len(d) != 32 || hex.EncodeToString(d) != a.SHA256 || hashes[a.SHA256]
+		if a.Name == "" || names[a.Name] || (!proxyAuth && invalidKey) || (a.Role != "user" && a.Role != "admin") {
+			return nil, errors.New("账号配置无效或重复")
+		}
+		names[a.Name] = true
+		hashes[a.SHA256] = true
+	}
+	return users, nil
+}
+
+// revokeUser immediately evicts all active WebSocket connections, queue positions,
+// uploads, and active WebRTC leases belonging to username.
+func (s *server) revokeUser(username, reason string) int {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return 0
+	}
+	if reason == "" {
+		reason = "revoked"
+	}
+	var targets []*client
+	var sockets []*websocket.Conn
+	s.mu.Lock()
+	for i := len(s.queue) - 1; i >= 0; i-- {
+		if s.queue[i].name == username {
+			s.removeWaiter(s.queue[i])
+		}
+	}
+	if s.current != nil && s.current.owner != nil && s.current.owner.name == username {
+		s.releaseLocked(reason)
+	}
+	for c, ws := range s.conns {
+		if c.name == username {
+			c.revoked = true
+			targets = append(targets, c)
+			if ws != nil {
+				sockets = append(sockets, ws)
+			}
+			delete(s.conns, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range targets {
+		c.abortUpload()
+	}
+	for _, ws := range sockets {
+		_ = ws.WriteControl(
+			websocket.CloseMessage,
+			websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "身份会话已撤销"),
+			time.Now().Add(time.Second),
+		)
+		_ = ws.Close()
+	}
+	return len(targets)
+}
+
+func (s *server) reloadAccountsFromDisk() (int, error) {
+	if s.accountsPath == "" {
+		return 0, errors.New("未配置账号清单路径")
+	}
+	data, err := os.ReadFile(s.accountsPath)
+	if err != nil {
+		return 0, err
+	}
+	updated, err := parseAccounts(data, s.proxyAuth)
+	if err != nil {
+		return 0, err
+	}
+	allowed := make(map[string]string, len(updated))
+	for _, a := range updated {
+		allowed[a.Name] = a.Role
+	}
+	var toRevoke []string
+	s.mu.Lock()
+	s.users = updated
+	seen := map[string]bool{}
+	for c := range s.conns {
+		if c.name == "" || seen[c.name] {
+			continue
+		}
+		role, ok := allowed[c.name]
+		if !ok || role != c.role {
+			seen[c.name] = true
+			toRevoke = append(toRevoke, c.name)
+		}
+	}
+	s.mu.Unlock()
+	evicted := 0
+	for _, u := range toRevoke {
+		evicted += s.revokeUser(u, "account_revoked")
+	}
+	return evicted, nil
+}
+
+func (s *server) proxyRevokeHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.proxyAuth || r.Header.Get("X-CF-Proxy-Control") != "1" {
+		http.Error(w, "禁止访问", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "需要 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<14)
+	var body struct {
+		User   string `json:"user"`
+		Reason string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.User) == "" {
+		http.Error(w, "参数无效", http.StatusBadRequest)
+		return
+	}
+	evicted := s.revokeUser(body.User, body.Reason)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "user": body.User, "evicted": evicted})
+}
+
+func (s *server) proxyReloadAccountsHandler(w http.ResponseWriter, r *http.Request) {
+	if !s.proxyAuth || r.Header.Get("X-CF-Proxy-Control") != "1" {
+		http.Error(w, "禁止访问", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "需要 POST", http.StatusMethodNotAllowed)
+		return
+	}
+	evicted, err := s.reloadAccountsFromDisk()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "evicted": evicted})
+}
+
 func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 	upgrade := websocket.Upgrader{CheckOrigin: func(r *http.Request) bool {
 		u, err := url.Parse(r.Header.Get("Origin"))
@@ -397,6 +561,7 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 	c := &client{}
 	if s.proxyAuth {
 		id := r.Header.Values("X-CF-Verified-User")
+		s.mu.Lock()
 		if len(id) == 1 {
 			for _, a := range s.users {
 				if a.Name == id[0] {
@@ -405,6 +570,7 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		s.mu.Unlock()
 		if c.name == "" {
 			http.Error(w, "未授权的身份", http.StatusForbidden)
 			return
@@ -416,10 +582,17 @@ func (s *server) socket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.Close()
 	ws.SetReadLimit(1 << 17)
+	s.mu.Lock()
+	if s.conns == nil {
+		s.conns = make(map[*client]*websocket.Conn)
+	}
+	s.conns[c] = ws
+	s.mu.Unlock()
 	defer func() {
 		c.abortUpload()
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		delete(s.conns, c)
 		s.removeWaiter(c)
 		if s.current != nil && s.current.owner == c {
 			s.releaseLocked("socket closed")
@@ -451,9 +624,20 @@ func run() error {
 	ttl := flag.Duration("lease", 45*time.Second, "lease duration")
 	runDir := flag.String("run", os.Getenv("CF_RUN"), "CVD run directory")
 	cli := flag.String("cfctl", "cfctl.py", "path to cfctl.py on the CVD node")
+	deviceFlag := flag.String("device", "", "cfctl CVD device name (default auto-detected linux-<N>)")
+	cvdIDFlag := flag.String("cvd-id", "", "WebRTC device_id in Cuttlefish signaling server (default auto-detected cvd-<N>)")
+	cvdWebRTCPort := flag.Int("cvd-webrtc-port", 0, "Cuttlefish WebRTC signaling port on 127.0.0.1 (default auto-detected)")
+	cvdCert := flag.String("cvd-cert", "", "Cuttlefish WebRTC server certificate path (default <run>/usr/share/webrtc/certs/server.crt)")
 	proxySocket := flag.String("proxy-socket", "", "serve HTTP only on this private Unix socket, trusting the authenticating proxy")
+	proxyLogoutURL := flag.String("proxy-logout-url", "/auth/logout", "sign-out URL navigated by browser in proxy auth mode")
 	mediaIP := flag.String("media-ip", "127.0.0.1", "local IPv4 address for ICE TCP")
 	advertise := flag.String("advertise-ip", "", "optional client-reachable IPv4 address mapped to the ICE TCP port")
+	clusterURL := flag.String("cluster-url", "", "optional cf-cluster coordinator URL for heartbeat registration")
+	clusterTokenEnv := flag.String("cluster-token-env", "CF_CLUSTER_NODE_TOKEN", "env var containing cf-cluster node bearer token")
+	nodeIDFlag := flag.String("node-id", "", "host identifier reported to cf-cluster (default hostname)")
+	publicURLFlag := flag.String("public-url", "", "client-reachable gateway URL reported to cf-cluster")
+	hostQuotaFlag := flag.Int("host-quota", 0, "optional per-host active VM quota reported to cf-cluster")
+	heartbeatInterval := flag.Duration("heartbeat-interval", 4*time.Second, "heartbeat push interval when -cluster-url is set")
 	flag.Parse()
 	ip := net.ParseIP(*mediaIP)
 	if ip == nil || ip.To4() == nil || ip.IsUnspecified() {
@@ -488,6 +672,10 @@ func run() error {
 	if _, err = os.Stat(abs); err != nil {
 		return err
 	}
+	resolvedDevice, resolvedCVDID, resolvedSigPort, err := resolveCVDTarget(*runDir, *deviceFlag, *cvdIDFlag, *cvdWebRTCPort)
+	if err != nil {
+		return err
+	}
 	if err = os.Setenv("CF_RUN", *runDir); err != nil {
 		return err
 	}
@@ -495,26 +683,32 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	n.device = resolvedDevice
 	defer guard.Close()
-	s := &server{sourceGrace: *sourceGrace, ttl: *ttl, node: n, proxyAuth: *proxySocket != ""}
-	if err = json.Unmarshal(data, &s.users); err != nil {
+	s := &server{
+		runDir:         *runDir,
+		deviceName:     resolvedDevice,
+		cvdID:          resolvedCVDID,
+		cvdWebRTCPort:  resolvedSigPort,
+		explicitCVD:    *cvdIDFlag != "" || *cvdWebRTCPort != 0,
+		sourceGrace:    *sourceGrace,
+		ttl:            *ttl,
+		node:           n,
+		proxyAuth:      *proxySocket != "",
+		proxyLogoutURL: *proxyLogoutURL,
+		accountsPath:   *accounts,
+		conns:          make(map[*client]*websocket.Conn),
+	}
+	parsedUsers, err := parseAccounts(data, s.proxyAuth)
+	if err != nil {
 		return err
 	}
-	if len(s.users) == 0 {
-		return errors.New("账号列表为空")
+	s.users = parsedUsers
+	certPath := *cvdCert
+	if certPath == "" {
+		certPath = filepath.Join(*runDir, "usr/share/webrtc/certs/server.crt")
 	}
-	names := map[string]bool{}
-	hashes := map[string]bool{}
-	for _, a := range s.users {
-		d, err := hex.DecodeString(a.SHA256)
-		invalidKey := err != nil || len(d) != 32 || hex.EncodeToString(d) != a.SHA256 || hashes[a.SHA256]
-		if a.Name == "" || names[a.Name] || (!s.proxyAuth && invalidKey) || (a.Role != "user" && a.Role != "admin") {
-			return errors.New("账号配置无效或重复")
-		}
-		names[a.Name] = true
-		hashes[a.SHA256] = true
-	}
-	cert, err := os.ReadFile(filepath.Join(*runDir, "usr/share/webrtc/certs/server.crt"))
+	cert, err := os.ReadFile(certPath)
 	if err != nil {
 		return err
 	}
@@ -552,9 +746,15 @@ func run() error {
 	}
 	routes.Handle("/", http.FileServer(http.FS(files)))
 	routes.HandleFunc("/session", s.socket)
+	routes.HandleFunc("/auth/revoke", s.proxyRevokeHandler)
+	routes.HandleFunc("/auth/reload-accounts", s.proxyReloadAccountsHandler)
 	routes.HandleFunc("/auth-mode", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]bool{"proxy": s.proxyAuth})
+		resp := map[string]any{"proxy": s.proxyAuth}
+		if s.proxyAuth && s.proxyLogoutURL != "" {
+			resp["logoutUrl"] = s.proxyLogoutURL
+		}
+		json.NewEncoder(w).Encode(resp)
 	})
 	stop := make(chan struct{})
 	defer close(stop)
@@ -574,9 +774,46 @@ func run() error {
 	}()
 	address := fmt.Sprintf("127.0.0.1:%d", *port)
 	httpd := http.Server{Addr: address, Handler: routes, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	var reporter *clusterReporter
+	if *clusterURL != "" {
+		if *heartbeatInterval < 200*time.Millisecond {
+			return errors.New("-heartbeat-interval 过短")
+		}
+		hostID := strings.TrimSpace(*nodeIDFlag)
+		if hostID == "" {
+			hostID, _ = os.Hostname()
+			if hostID == "" {
+				hostID = "node-1"
+			}
+		}
+		pubURL := strings.TrimSpace(*publicURLFlag)
+		if pubURL == "" {
+			pubURL = fmt.Sprintf("http://127.0.0.1:%d", *port)
+		}
+		advHost := *mediaIP
+		if *advertise != "" {
+			advHost = *advertise
+		}
+		reporter = &clusterReporter{
+			url:       strings.TrimRight(*clusterURL, "/"),
+			token:     os.Getenv(*clusterTokenEnv),
+			nodeID:    hostID,
+			publicURL: pubURL,
+			mediaAddr: net.JoinHostPort(advHost, fmt.Sprint(*mediaPort)),
+			hostQuota: *hostQuotaFlag,
+			client:    &http.Client{Timeout: 5 * time.Second},
+		}
+	}
 	go func() {
 		n.check()
-		t := time.NewTicker(4 * time.Second)
+		if reporter != nil {
+			s.pushHeartbeat(context.Background(), reporter)
+		}
+		interval := 4 * time.Second
+		if reporter != nil && *heartbeatInterval < interval {
+			interval = *heartbeatInterval
+		}
+		t := time.NewTicker(interval)
 		defer t.Stop()
 		for {
 			select {
@@ -584,6 +821,9 @@ func run() error {
 				return
 			case <-t.C:
 				n.check()
+				if reporter != nil {
+					s.pushHeartbeat(context.Background(), reporter)
+				}
 			}
 		}
 	}()

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,12 +27,105 @@ type job struct {
 }
 type node struct {
 	sync.Mutex
-	dir, cli, health string
-	active           bool
-	last             job
+	dir, run, cli, device, health string
+	active                        bool
+	last                          job
 }
 
-var requestID = regexp.MustCompile(`^[a-fA-F0-9-]{32,36}$`)
+var (
+	requestID     = regexp.MustCompile(`^[a-fA-F0-9-]{32,36}$`)
+	cvdDeviceExpr = regexp.MustCompile(`^(darwin|linux)-([1-9][0-9]*)$`)
+	cvdIDExpr     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+)
+
+func resolveCVDTarget(runDir, deviceFlag, cvdIDFlag string, portFlag int) (string, string, int, error) {
+	if portFlag < 0 || portFlag > 65535 {
+		return "", "", 0, errors.New("CVD WebRTC 端口无效")
+	}
+	flagNum := 0
+	if deviceFlag != "" {
+		m := cvdDeviceExpr.FindStringSubmatch(deviceFlag)
+		if m == nil {
+			return "", "", 0, errors.New("设备名须为 linux-<1..64> 或 darwin-<1..64>")
+		}
+		n, err := strconv.Atoi(m[2])
+		if err != nil || n < 1 || n > 64 {
+			return "", "", 0, errors.New("Cuttlefish 实例号须在 1..64 之间")
+		}
+		flagNum = n
+	}
+	if cvdIDFlag != "" && !cvdIDExpr.MatchString(cvdIDFlag) {
+		return "", "", 0, errors.New("CVD WebRTC device_id 格式无效")
+	}
+	num := flagNum
+	configPort := 0
+	configDeviceID := ""
+	ownSigServer := true
+	hasConfig := false
+	if runDir != "" {
+		cfgPath := filepath.Join(runDir, "cuttlefish", "assembly", "cuttlefish_config.json")
+		if data, err := os.ReadFile(cfgPath); err == nil {
+			var parsed struct {
+				SigPort   int `json:"webrtc_sig_server_port"`
+				Instances map[string]struct {
+					DeviceID       string `json:"webrtc_device_id"`
+					StartSig       bool   `json:"webrtc_start_sig_server"`
+					StartSigProxy  bool   `json:"webrtc_start_sig_server_proxy"`
+				} `json:"instances"`
+			}
+			if err := json.Unmarshal(data, &parsed); err != nil {
+				return "", "", 0, fmt.Errorf("解析 Cuttlefish 配置失败: %w", err)
+			}
+			if len(parsed.Instances) != 1 {
+				return "", "", 0, errors.New("Cuttlefish 配置须仅包含单个实例")
+			}
+			for k, item := range parsed.Instances {
+				n, err := strconv.Atoi(k)
+				if err != nil || strconv.Itoa(n) != k || n < 1 || n > 64 {
+					return "", "", 0, errors.New("Cuttlefish 配置实例号无效")
+				}
+				if flagNum != 0 && flagNum != n {
+					return "", "", 0, fmt.Errorf("-device (%d) 与运行目录实例号 (%d) 不符", flagNum, n)
+				}
+				num = n
+				configDeviceID = item.DeviceID
+				ownSigServer = item.StartSig || item.StartSigProxy
+			}
+			configPort = parsed.SigPort
+			hasConfig = true
+		} else if !os.IsNotExist(err) {
+			return "", "", 0, err
+		}
+	}
+	if num == 0 {
+		num = 1
+	}
+	device := deviceFlag
+	if device == "" {
+		device = fmt.Sprintf("linux-%d", num)
+	}
+	cvdID := cvdIDFlag
+	if cvdID == "" {
+		if configDeviceID != "" {
+			cvdID = configDeviceID
+		} else {
+			cvdID = fmt.Sprintf("cvd-%d", num)
+		}
+	}
+	port := portFlag
+	if port == 0 {
+		if hasConfig && !ownSigServer {
+			if configPort >= 1024 && configPort <= 65535 {
+				port = configPort
+			} else {
+				port = 8443
+			}
+		} else {
+			port = 8443 + num - 1
+		}
+	}
+	return device, cvdID, port, nil
+}
 
 func openNode(run, cli string) (*node, *os.File, error) {
 	dir := filepath.Join(run, ".cf-shared")
@@ -46,7 +140,7 @@ func openNode(run, cli string) (*node, *os.File, error) {
 		f.Close()
 		return nil, nil, errors.New("已有共享网关管理此运行目录")
 	}
-	n := &node{dir: dir, cli: cli, health: "检查中"}
+	n := &node{dir: dir, run: run, cli: cli, device: "linux-1", health: "检查中"}
 	partials, e := filepath.Glob(filepath.Join(dir, "files", "*", ".incoming-*"))
 	if e != nil {
 		f.Close()
@@ -123,8 +217,16 @@ func (n *node) store(j job) error {
 	return dir.Sync()
 }
 func (n *node) command(ctx context.Context, seconds string, args ...string) (json.RawMessage, error) {
-	argv := append([]string{"-B", n.cli, "--json", "--timeout", seconds, "--device", "linux-1"}, args...)
-	out, err := exec.CommandContext(ctx, "python3", argv...).Output()
+	dev := n.device
+	if dev == "" {
+		dev = "linux-1"
+	}
+	argv := append([]string{"-B", n.cli, "--json", "--timeout", seconds, "--device", dev}, args...)
+	cmd := exec.CommandContext(ctx, "python3", argv...)
+	if n.run != "" {
+		cmd.Env = append(os.Environ(), "CF_RUN="+n.run)
+	}
+	out, err := cmd.Output()
 	var reply struct {
 		OK     bool
 		Result json.RawMessage

@@ -320,7 +320,22 @@ type signalPayload struct {
 	MLineIndex uint16 `json:"mLineIndex"`
 }
 
-// The stock CVD certificate lacks a hostname SAN. Trust the exact certificate in CF_RUN.
+func (s *server) upstreamTarget() (string, int) {
+	if !s.explicitCVD && s.runDir != "" {
+		if _, cvdID, port, err := resolveCVDTarget(s.runDir, s.deviceName, "", 0); err == nil {
+			return cvdID, port
+		}
+	}
+	cvdID := s.cvdID
+	if cvdID == "" {
+		cvdID = "cvd-1"
+	}
+	port := s.cvdWebRTCPort
+	if port <= 0 {
+		port = 8443
+	}
+	return cvdID, port
+}
 func (s *server) connectCVD(ctx context.Context, m *mediaSource) error {
 	// Wait for downstream DTLS before requesting the upstream video keyframe.
 	select {
@@ -347,8 +362,9 @@ func (s *server) connectCVD(ctx context.Context, m *mediaSource) error {
 		}
 		return nil
 	}}
+	deviceID, sigPort := s.upstreamTarget()
 	dial := websocket.Dialer{TLSClientConfig: cfg, HandshakeTimeout: 6 * time.Second, NetDialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext}
-	ws, _, err := dial.DialContext(ctx, "wss://127.0.0.1:8443/connect_client", nil)
+	ws, _, err := dial.DialContext(ctx, fmt.Sprintf("wss://127.0.0.1:%d/connect_client", sigPort), nil)
 	if err != nil {
 		return err
 	}
@@ -363,7 +379,7 @@ func (s *server) connectCVD(ctx context.Context, m *mediaSource) error {
 	write := func(msg any) error { ws.SetWriteDeadline(time.Now().Add(5 * time.Second)); return ws.WriteJSON(msg) }
 	forward := func(msg any) error { return write(map[string]any{"message_type": "forward", "payload": msg}) }
 	m.signalState.Store("wait device info")
-	if err = write(map[string]string{"message_type": "connect", "device_id": "cvd-1"}); err != nil {
+	if err = write(map[string]string{"message_type": "connect", "device_id": deviceID}); err != nil {
 		return err
 	}
 	var pending []webrtc.ICECandidateInit
