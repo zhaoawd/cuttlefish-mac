@@ -64,4 +64,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" dist/* --clobber
+        run: python3 -B scripts/upload_dist_assets.py -- "$RELEASE_TAG" dist/*

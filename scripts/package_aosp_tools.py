@@ -41,7 +41,7 @@ def package_aosp_tools(aosp_dir: Path, output: Path, *, tag: str, repos: list[di
                     if ".git" in rel_parts or "__pycache__" in rel_parts:
                         continue
                     arcname = str(Path(entry["rel"]) / path.relative_to(base))
-                    tar.add(path, arcname=arcname)
+                    tar.add(path, arcname=arcname, recursive=False)
                     if path.is_file():
                         included.append(arcname)
         part.replace(output)

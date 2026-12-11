@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tarfile
 import tempfile
@@ -18,6 +19,7 @@ ROOT = Path(cfctl.__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import package_aosp_tools  # noqa: E402
 import package_qemu  # noqa: E402
+import upload_dist_assets  # noqa: E402
 
 
 def make_tar_gz(path: Path, files: dict[str, bytes], *, symlinks: dict[str, str] | None = None):
@@ -35,6 +37,25 @@ def make_tar_gz(path: Path, files: dict[str, bytes], *, symlinks: dict[str, str]
 
 
 class DistributionAndDataHomeTests(unittest.TestCase):
+    def test_darwin_shell_and_host_find_the_same_qemu(self):
+        from cvd_host import CvdHost
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            env = dict(os.environ, CF_DATA_HOME=str(root / "data home"))
+            env.pop("QEMU_BINARY_DIR", None)
+            qbin = cf_paths.qemu_bin_dir(env=env)
+            qbin.mkdir(parents=True)
+            vm = qbin / "qemu-system-aarch64"
+            vm.write_text('#!/bin/sh\nprintf "%s" "$0"\n')
+            vm.chmod(0o755)
+            output = subprocess.check_output([str(ROOT / "cf.sh"), "hvf"], env=env, text=True)
+            self.assertEqual(output, str(vm))
+            host = CvdHost(root / "run-darwin")
+            with patch("cvd_host.platform.system", return_value="Darwin"), patch("cvd_host.QEMU", qbin):
+                child_env = host.environment()
+            self.assertEqual(child_env["HOME"], str(host.run))
+            self.assertEqual(child_env["QEMU_BINARY_DIR"], str(qbin))
+
     def test_data_home_precedence_override_legacy_and_os_defaults(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -174,6 +195,73 @@ class DistributionAndDataHomeTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), payload)
             self.assertEqual(info["url"], "https://upstream.example/img.zip")
 
+    def test_migration_preflight_preserves_mounts_and_cvd_runtime(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp).resolve() / ".local-cf", Path(tmp) / "new"
+            (src / "guest").mkdir(parents=True)
+            mount = src / "volumes/aosp-volume"
+            mount.mkdir(parents=True)
+            with patch.object(Path, "is_mount", lambda p: p == mount):
+                with self.assertRaisesRegex(RuntimeError, "卸载"):
+                    setup_env.migrate_legacy_data(src, dst)
+            self.assertFalse(dst.exists())
+            self.assertTrue(mount.is_dir())
+            for name in ("run-darwin", "run-linux", "custom/cuttlefish/assembly"):
+                with self.subTest(name=name):
+                    runtime = src / name
+                    runtime.mkdir(parents=True)
+                    config = runtime / "cuttlefish_config.json"
+                    config.write_text(str(runtime))
+                    with self.assertRaisesRegex(RuntimeError, "宿主"):
+                        setup_env.migrate_legacy_data(src, dst)
+                    self.assertEqual(config.read_text(), str(runtime))
+                    self.assertTrue((src / "guest").is_dir())
+                    self.assertFalse(dst.exists())
+                    config.unlink()
+                    runtime.rmdir()
+
+    def test_failed_migration_restores_previous_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp) / ".local-cf", Path(tmp) / "target"
+            src.mkdir()
+            dst.mkdir()
+            for name in ("a", "b"):
+                (src / name).write_text(name)
+            rename = Path.rename
+            def fail_second(path, target):
+                if path.name == "b":
+                    raise OSError("rename failed")
+                return rename(path, target)
+            with patch.object(Path, "rename", fail_second), self.assertRaises(OSError):
+                setup_env.migrate_legacy_data(src, dst)
+            self.assertEqual(list(dst.iterdir()), [])
+            self.assertEqual([p.read_text() for p in sorted(src.iterdir())], ["a", "b"])
+
+    def test_migration_rejects_linux_bind_mount_and_cross_volume_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, dst = Path(tmp).resolve() / "old data", Path(tmp).resolve() / "new"
+            src.mkdir()
+            dst.mkdir()
+            data = src / "guest"
+            data.write_text("keep")
+            bind = os.fsencode(src / "volume").replace(b" ", br"\040")
+            mountinfo = b"42 21 8:1 /source " + bind + b" rw - ext4 /dev/test rw\n"
+            with patch.object(sys, "platform", "linux"), patch.object(Path, "read_bytes", return_value=mountinfo):
+                with self.assertRaisesRegex(RuntimeError, "挂载点"):
+                    setup_env.migrate_legacy_data(src, dst)
+            stat = Path.stat
+
+            def other_volume(path, *args, **kwargs):
+                result = stat(path, *args, **kwargs)
+                if path == dst:
+                    return MagicMock(st_mode=result.st_mode, st_dev=result.st_dev + 1)
+                return result
+
+            with patch.object(Path, "stat", other_volume), self.assertRaisesRegex(RuntimeError, "同一卷"):
+                setup_env.migrate_legacy_data(src, dst)
+            self.assertEqual(data.read_text(), "keep")
+            self.assertEqual(list(dst.iterdir()), [])
+
     def test_ensure_aosp_tools_uses_mirror_archive_and_falls_back_to_git(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -224,6 +312,64 @@ class DistributionAndDataHomeTests(unittest.TestCase):
             self.assertEqual(len(git_calls), 2)
             self.assertTrue(all(item["downloaded"] for item in res2))
 
+    def test_download_timeout_resumes_on_next_mirror(self):
+        for reject_range in (False, True):
+            with self.subTest(reject_range=reject_range), tempfile.TemporaryDirectory() as tmp:
+                part = Path(tmp) / "image.part"
+                urls = ["primary", "secondary"]
+                attempts = []
+                if reject_range:
+                    part.write_bytes(b"old")
+                def curl(cmd, **kwargs):
+                    attempts.append(cmd[-1])
+                    if reject_range and len(attempts) == 1:
+                        return MagicMock(returncode=33)
+                    if cmd[-1] == "primary":
+                        self.assertNotIn("-C", cmd)
+                        part.write_bytes(b"part")
+                        raise subprocess.TimeoutExpired(cmd, 1)
+                    self.assertIn("-C", cmd)
+                    self.assertEqual(part.read_bytes(), b"part")
+                    with part.open("ab") as stream:
+                        stream.write(b"2")
+                    return MagicMock(returncode=0)
+                sha = hashlib.sha256(b"part2").hexdigest()
+                with patch("setup_env.find_binary", return_value="curl"), patch("setup_env.subprocess.run", curl):
+                    result = setup_env._download_file_from_urls(urls, part, expected_sha256=sha, label="test")
+                self.assertEqual(result, (sha, "secondary", True))
+                self.assertEqual(attempts, ["primary"] * (1 + reject_range) + ["secondary"])
+
+    def test_release_upload_preflights_all_assets_and_preserves_existing_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            new, published = Path(tmp) / "new", Path(tmp) / "published"
+            new.write_bytes(b"new")
+            published.write_bytes(b"release")
+            asset = {"name": published.name, "digest": "sha256:" + hashlib.sha256(b"release").hexdigest()}
+            def gh_read(cmd, **kwargs):
+                return json.dumps([[], [asset]]) if "--paginate" in cmd else "123"
+            with patch("upload_dist_assets.subprocess.check_output", gh_read), \
+                    patch("upload_dist_assets.subprocess.run") as upload:
+                upload_dist_assets.upload_assets("v1", [published])
+                upload.assert_not_called()
+                upload_dist_assets.upload_assets("v1", [new, published])
+                upload.assert_called_once_with(["gh", "release", "upload", "--", "v1", str(new)], check=True)
+                upload.reset_mock()
+                published.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "新标签"):
+                    upload_dist_assets.upload_assets("v1", [new, published])
+                upload.assert_not_called()
+
+    def test_extraction_explicitly_applies_data_filter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "data.tar.gz"
+            make_tar_gz(archive, {"bin/tool": b"data"}, symlinks={"bin/alias": "tool"})
+            extract = tarfile.TarFile.extractall
+            with patch.object(tarfile.TarFile, "extractall", autospec=True, side_effect=extract) as call:
+                setup_env._safe_extract_tar(archive, root / "out")
+            self.assertEqual(call.call_args.kwargs["filter"], "data")
+            self.assertEqual((root / "out/bin/alias").read_bytes(), b"data")
+
     def test_safe_extract_tar_rejects_traversal_and_escaping_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -259,6 +405,22 @@ class DistributionAndDataHomeTests(unittest.TestCase):
                 with patch.object(setup_env, "DEFAULT_QEMU_ARCHIVE_SHA256", ""):
                     with self.assertRaisesRegex(ValueError, "必须提供 SHA-256"):
                         setup_env.install_prebuilt_qemu(urls=["https://example.invalid/qemu.tar.gz"])
+
+                external = root / "shared/bin"
+                external.mkdir(parents=True)
+                marker = external / "other-tool"
+                marker.write_text("keep")
+                with patch.object(setup_env, "QEMU", external), self.assertRaisesRegex(RuntimeError, "QEMU_BINARY_DIR"):
+                    setup_env.install_prebuilt_qemu(archive=archive, expected_sha256=sha)
+                self.assertEqual(marker.read_text(), "keep")
+
+                qbin.mkdir(parents=True)
+                old = qbin / "qemu-img"
+                old.write_text("previous")
+                with patch("setup_env.check_qemu", return_value={"ok": False}), \
+                        self.assertRaisesRegex(RuntimeError, "安装后校验"):
+                    setup_env.install_prebuilt_qemu(archive=archive, expected_sha256=sha)
+                self.assertEqual(old.read_text(), "previous")
 
                 info = setup_env.install_prebuilt_qemu(archive=archive, expected_sha256=sha)
                 self.assertTrue(info["ok"])
@@ -308,6 +470,9 @@ class DistributionAndDataHomeTests(unittest.TestCase):
             (aosp / "external/avb/.git").mkdir(parents=True)
             (aosp / "external/avb/.git/HEAD").write_text("ref: refs/heads/main\n")
             (aosp / "external/avb/avbtool.py").write_text("# avb\n")
+            (aosp / "external/avb/sub/__pycache__").mkdir(parents=True)
+            (aosp / "external/avb/sub/__pycache__/cached.pyc").write_bytes(b"pyc")
+            (aosp / "external/avb/sub/tool.py").write_text("# sub\n")
             (aosp / "system/tools/mkbootimg/__pycache__").mkdir(parents=True)
             (aosp / "system/tools/mkbootimg/__pycache__/x.pyc").write_bytes(b"pyc")
             (aosp / "system/tools/mkbootimg/unpack_bootimg.py").write_text("# unpack\n")
@@ -321,12 +486,36 @@ class DistributionAndDataHomeTests(unittest.TestCase):
             )
             self.assertTrue(out.is_file())
             self.assertTrue(mpath.is_file())
-            self.assertEqual(manifest["files_count"], 2)
+            self.assertEqual(manifest["files_count"], 3)
             with tarfile.open(out, "r:gz") as tar:
                 names = tar.getnames()
             self.assertIn("external/avb/avbtool.py", names)
+            self.assertEqual(names.count("external/avb/sub/tool.py"), 1)
+            self.assertEqual(len(names), len(set(names)))
             self.assertIn("system/tools/mkbootimg/unpack_bootimg.py", names)
             self.assertFalse(any(".git" in n or "__pycache__" in n for n in names))
+
+    def test_qemu_archive_contains_each_member_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prefix = root / "qemu"
+            (prefix / "bin").mkdir(parents=True)
+            for name in package_qemu.KEEP_BINARIES:
+                tool = prefix / "bin" / name
+                tool.write_text("#!/bin/sh\necho 9.2.3\n")
+                tool.chmod(0o755)
+            keymaps = prefix / "share/qemu/keymaps"
+            keymaps.mkdir(parents=True)
+            (keymaps / "en-us").write_text("test")
+            archive = root / "qemu.tar.gz"
+            with patch.object(sys, "platform", "darwin"), patch("package_qemu.platform.machine", return_value="arm64"), \
+                    patch("package_qemu.bundle_and_rewrite_macho", return_value=[]), \
+                    patch("package_qemu.max_tree_minos", return_value="15.0"), patch("package_qemu.codesign_staged_tree"):
+                package_qemu.package_qemu(prefix, archive, commit=setup_env.QEMU_COMMIT)
+            with tarfile.open(archive) as tar:
+                names = tar.getnames()
+            self.assertIn("share/qemu/keymaps/en-us", names)
+            self.assertEqual(len(names), len(set(names)))
 
 
 if __name__ == "__main__":

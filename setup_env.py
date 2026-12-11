@@ -1,4 +1,5 @@
 """一键检查 Mac/Linux 运行环境、引导或自动安装依赖、构建 Meta QEMU、下载镜像、生成 Cuttlefish.app 并组装直启实例。"""
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -20,7 +21,7 @@ from desktop_windows import (
     menubar_app,
     window_helper,
 )
-from instance_store import BUILTINS, LOCAL, devices, home, register_instance, valid_name
+from instance_store import BUILTINS, LOCAL, devices, home, lock, register_instance, valid_name
 from phone import QEMU, ROOT, disk_directory, persistent_disk, vm_running
 from prepare_phone import prepare
 
@@ -323,7 +324,7 @@ def _safe_extract_tar(archive_path, dest_dir):
                 link_target = (link_base / member.linkname).resolve()
                 if link_target != dest_root and dest_root not in link_target.parents:
                     raise ValueError(f"压缩包链接越界：{member.name} -> {member.linkname}")
-        tar.extractall(dest_root, members=members)
+        tar.extractall(dest_root, members=members, filter="data")
 
 
 def _download_file_from_urls(urls, part_path, *, expected_sha256, label, timeout=1800):
@@ -344,17 +345,24 @@ def _download_file_from_urls(urls, part_path, *, expected_sha256, label, timeout
         cmd = [curl_bin, "-fL", "--retry", "2", "-o", str(part), url]
         if resuming:
             cmd[2:2] = ["-C", "-"]
-        proc = subprocess.run(cmd, stdout=sys.stderr, stderr=sys.stderr, timeout=timeout)
-        if proc.returncode == 33 and resuming:
-            print("[setup] 服务器不支持断点续传或临时文件偏移无效，改为重新完整下载...", file=sys.stderr, flush=True)
-            part.unlink(missing_ok=True)
-            resuming = False
-            proc = subprocess.run(
-                [curl_bin, "-fL", "--retry", "2", "-o", str(part), url],
-                stdout=sys.stderr,
-                stderr=sys.stderr,
-                timeout=timeout,
-            )
+        try:
+            proc = subprocess.run(cmd, stdout=sys.stderr, stderr=sys.stderr, timeout=timeout)
+            if proc.returncode == 33 and resuming:
+                print("[setup] 服务器不支持断点续传或临时文件偏移无效，改为重新完整下载...", file=sys.stderr, flush=True)
+                part.unlink(missing_ok=True)
+                resuming = False
+                proc = subprocess.run(
+                    [curl_bin, "-fL", "--retry", "2", "-o", str(part), url],
+                    stdout=sys.stderr,
+                    stderr=sys.stderr,
+                    timeout=timeout,
+                )
+        except subprocess.TimeoutExpired as exc:
+            last_error = RuntimeError(f"下载{label}超时：{url}，已保留临时文件以便续传")
+            if has_more:
+                print(f"[setup] {last_error}，切换备用源...", file=sys.stderr, flush=True)
+                continue
+            raise last_error from exc
         if proc.returncode != 0:
             last_error = RuntimeError(
                 f"下载{label}失败（curl 退出码 {proc.returncode}）；已保留未完成文件 {part}，再次运行可断点续传"
@@ -587,11 +595,32 @@ def build_meta_qemu(brew, install_deps=False, keep_build=False, *, current=None)
         installed_build_deps = list(missing)
 
     prefix = QEMU.parent if QEMU.name == "bin" else QEMU
-    src = LOCAL / "qemu-src"
-    build = LOCAL / "qemu-build"
+    LOCAL.mkdir(parents=True, exist_ok=True)
+    if any(c.isspace() or c == ":" for c in str(LOCAL)):
+        _require_disk_space(_check_disk(Path("/tmp")), "构建 QEMU")
+        workspace = tempfile.TemporaryDirectory(prefix="cf-qemu-", dir="/tmp", delete=not keep_build)
+    else:
+        workspace = nullcontext(LOCAL)
+    with workspace as workdir:
+        _compile_qemu(Path(workdir), prefix, git_bin, patch_bin, make_bin, keep_build)
+
+    verified = check_qemu()
+    if not verified.get("ok"):
+        raise RuntimeError(f"Meta QEMU 安装后校验失败：{verified.get('error', '未知错误')}")
+    return {
+        "ok": True,
+        "skipped": False,
+        "dir": verified["dir"],
+        "version": verified.get("version"),
+        "installed_build_deps": installed_build_deps,
+    }
+
+
+def _compile_qemu(workspace, prefix, git_bin, patch_bin, make_bin, keep_build):
+    src = workspace / "qemu-src"
+    build = workspace / "qemu-build"
     patch_file = ROOT / "patches/qemu-cocoa-quit-trace.patch"
 
-    LOCAL.mkdir(parents=True, exist_ok=True)
     need_fetch = True
     if (src / ".git").is_dir():
         head, err = first_line([git_bin, "-C", str(src), "rev-parse", "HEAD"])
@@ -642,17 +671,6 @@ def build_meta_qemu(brew, install_deps=False, keep_build=False, *, current=None)
     if not keep_build:
         shutil.rmtree(build, ignore_errors=True)
 
-    verified = check_qemu()
-    if not verified.get("ok"):
-        raise RuntimeError(f"Meta QEMU 安装后校验失败：{verified.get('error', '未知错误')}")
-    return {
-        "ok": True,
-        "skipped": False,
-        "dir": verified["dir"],
-        "version": verified.get("version"),
-        "installed_build_deps": installed_build_deps,
-    }
-
 
 def install_prebuilt_qemu(*, archive=None, urls=None, expected_sha256=None, current=None):
     """从本地或远端可重定位 tar.gz 安装预编译 Meta QEMU 9.2.3（带 SHA-256 校验与原子切换）。"""
@@ -669,8 +687,17 @@ def install_prebuilt_qemu(*, archive=None, urls=None, expected_sha256=None, curr
             "version": current.get("version"),
         }
 
-    prefix = QEMU.parent if QEMU.name == "bin" else QEMU
+    prefix = LOCAL / "qemu-install"
+    if QEMU.absolute() != prefix / "bin":
+        raise RuntimeError(f"QEMU_BINARY_DIR 指定的外部目录缺少可用的 QEMU：{QEMU}。"
+                           f"请修复该目录，或取消设置后安装到 {prefix}")
     _require_disk_space(_check_disk(LOCAL, PREBUILT_QEMU_GIB), "安装预编译 QEMU")
+    LOCAL.mkdir(parents=True, exist_ok=True)
+    with lock(LOCAL / ".install-qemu.lock"):
+        return _install_qemu_archive(prefix, archive, urls, expected_sha256)
+
+
+def _install_qemu_archive(prefix, archive, urls, expected_sha256):
     sha_expected = (
         expected_sha256
         or os.environ.get("CF_QEMU_ARCHIVE_SHA256", "").strip()
@@ -714,9 +741,11 @@ def install_prebuilt_qemu(*, archive=None, urls=None, expected_sha256=None, curr
             )
             part.replace(archive_path)
 
-    prefix.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".stage-qemu-", dir=prefix.parent) as tmp:
-        stage = Path(tmp) / "qemu-install"
+    tmp = Path(tempfile.mkdtemp(prefix=".stage-qemu-", dir=prefix.parent))
+    backup = tmp / "previous-qemu"
+    committed = False
+    try:
+        stage = tmp / "qemu-install"
         stage.mkdir()
         _safe_extract_tar(archive_path, stage)
         staged_vm = stage / "bin/qemu-system-aarch64"
@@ -734,20 +763,26 @@ def install_prebuilt_qemu(*, archive=None, urls=None, expected_sha256=None, curr
         if img_err:
             raise RuntimeError(f"预编译 qemu-img 启动校验失败：{img_err}")
 
-        backup = Path(tmp) / "previous-qemu"
         had_existing = prefix.exists() or prefix.is_symlink()
         if had_existing:
             os.replace(prefix, backup)
         try:
             os.replace(stage, prefix)
+            verified = check_qemu()
+            if not verified.get("ok"):
+                raise RuntimeError(f"预编译 QEMU 安装后校验失败：{verified.get('error', '未知错误')}")
+            committed = True
         except BaseException:
-            if had_existing and backup.exists() and not prefix.exists():
+            if not stage.exists():
+                os.replace(prefix, stage)
+            if had_existing:
                 os.replace(backup, prefix)
             raise
+    finally:
+        # 恢复旧前缀也可能失败，此时保留其备份供恢复。
+        if committed or not os.path.lexists(backup):
+            shutil.rmtree(tmp)
 
-    verified = check_qemu()
-    if not verified.get("ok"):
-        raise RuntimeError(f"预编译 QEMU 安装后校验失败：{verified.get('error', '未知错误')}")
     return {
         "ok": True,
         "skipped": False,
@@ -757,6 +792,27 @@ def install_prebuilt_qemu(*, archive=None, urls=None, expected_sha256=None, curr
         "sha256": actual_sha,
         "source": source_desc,
     }
+
+
+def _check_migration_tree(legacy):
+    def report_error(exc):
+        raise exc
+
+    if sys.platform.startswith("linux"):
+        # 同卷 bind mount 无法通过 st_dev 或 ismount 识别。
+        for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
+            mount = line.split()[4]
+            for escaped, value in ((br"\040", b" "), (br"\011", b"\t"), (br"\012", b"\n"), (br"\134", b"\\")):
+                mount = mount.replace(escaped, value)
+            if Path(os.fsdecode(mount)).is_relative_to(legacy):
+                raise RuntimeError(f"请先卸载旧运行目录中的挂载点：{os.fsdecode(mount)}")
+    for directory, _, files in os.walk(legacy, onerror=report_error):
+        path = Path(directory)
+        if path.is_mount():
+            raise RuntimeError(f"请先卸载旧运行目录中的挂载点：{path}")
+        if (path.parent == legacy and path.name in ("run-darwin", "run-linux")
+                or path.name == "assembly" and "cuttlefish_config.json" in files):
+            raise RuntimeError(f"旧目录包含 Cuttlefish 宿主运行目录：{path}。请先停机并单独迁移该宿主实例")
 
 
 def migrate_legacy_data(src=None, dst=None):
@@ -770,6 +826,10 @@ def migrate_legacy_data(src=None, dst=None):
     if legacy.resolve() == target.resolve():
         return {"migrated": False, "reason": "already_at_destination", "source": str(legacy), "destination": str(target)}
 
+    legacy, target = legacy.resolve(), target.resolve()
+    if target.is_relative_to(legacy) or legacy.is_relative_to(target):
+        raise RuntimeError("迁移源目录与目标目录不能互相包含")
+    _check_migration_tree(legacy)
     candidate_instance_dirs = [
         legacy / "aosp-volume/phone",
         legacy / "phone-recovered",
@@ -783,24 +843,31 @@ def migrate_legacy_data(src=None, dst=None):
 
     entries = sorted(legacy.iterdir(), key=lambda p: p.name)
     if target.exists():
-        conflicts = [item.name for item in entries if (target / item.name).exists()]
+        conflicts = [item.name for item in entries if os.path.lexists(target / item.name)]
         if conflicts:
             raise RuntimeError(f"目标目录 {target} 已存在同名条目：{', '.join(conflicts)}，已取消迁移以避免覆盖")
 
-    target.mkdir(parents=True, exist_ok=True)
-    moved = []
-    for item in entries:
-        shutil.move(str(item), str(target / item.name))
-        moved.append(item.name)
-    try:
-        legacy.rmdir()
-    except OSError:
-        pass
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if legacy.stat().st_dev != (target if target.exists() else target.parent).stat().st_dev:
+        raise RuntimeError("自动迁移需要源目录和目标目录位于同一卷；跨卷请离线复制并验证数据")
+    if not target.exists():
+        legacy.rename(target)
+    else:
+        moved = []
+        try:
+            for item in entries:
+                item.rename(target / item.name)
+                moved.append(item)
+            legacy.rmdir()
+        except BaseException:
+            for item in reversed(moved):
+                (target / item.name).rename(item)
+            raise
     return {
         "migrated": True,
         "source": str(legacy),
         "destination": str(target),
-        "moved": moved,
+        "moved": [item.name for item in entries],
         "next_step": "python3 -B cfctl.py setup --install-app",
     }
 

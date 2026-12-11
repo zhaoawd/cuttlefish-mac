@@ -12,7 +12,7 @@
    - macOS：`~/Library/Application Support/CuttlefishMac`
    - Linux：`${XDG_DATA_HOME:-~/.local/share}/cuttlefish-mac`
 
-已有 `.local-cf` 的老用户可通过以下命令安全迁出（会在迁移前检查是否存在运行中实例、残留 `qemu.pid`、软链或目标冲突）：
+自动迁移支持同一卷上的直启实例。先关闭实例，卸载 `.local-cf` 下的挂载卷。迁移会检查残留的 `qemu.pid`、挂载点、宿主运行目录和目标冲突。含 `run-darwin`、`run-linux` 或宿主配置的数据需要单独迁移宿主实例；跨卷迁移需要离线复制并验证数据。
 
 ```sh
 python3 -B cfctl.py setup --migrate-data
@@ -39,7 +39,11 @@ python3 -B cfctl.py setup --install-app
   5. 输出附带源码提交、补丁摘要与 SHA-256 的 `.tar.gz.json` 清单。
 - **GitHub Actions 可复现构建**：手动触发 [`.github/workflows/dist-qemu.yml`](../.github/workflows/dist-qemu.yml)，可在 `macos-15` 上构建并打包 QEMU 与 AOSP 组装工具包（可选直接上传到指定 GitHub Release Tag）。
 
+发布时会跳过同名、同 SHA-256 的资产。同名资产的摘要缺失或不同会终止本次上传。为新版资产使用新文件名或新标签，可保留旧分发清单的下载地址。
+
 ### 消费安装
+
+预编译安装写入数据目录下的 `qemu-install`。设置 `QEMU_BINARY_DIR` 时可复用已有的外部 QEMU；如外部工具不完整，先修复工具或取消该环境变量。源码构建遇到含空白字符或冒号的数据目录时，会在 `/tmp` 创建临时构建目录并检查该卷的可用空间，安装位置仍由配置决定。
 
 ```sh
 # 方式 A：从本地预编译包安装（仅需 1 GiB 磁盘空间，免本机编译）

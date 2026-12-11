@@ -20,6 +20,7 @@ all = ["websockets==15.0.1", "bumble[android]==0.0.236"]
 cfctl = "cfctl:main"
 
 [tool.setuptools]
+packages = ["manifests"]
 py-modules = [
   "apply_sparse",
   "cf_api",
@@ -34,3 +35,6 @@ py-modules = [
   "recovery",
   "setup_env",
 ]
+
+[tool.setuptools.package-data]
+manifests = ["dist.json"]

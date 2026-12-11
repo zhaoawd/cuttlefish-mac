@@ -2,8 +2,8 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd -P)
-qbin=${QEMU_BINARY_DIR:-"$root/.local-cf/qemu-install/bin"}
-run=${CF_RUN:-"$root/.local-cf/run-darwin"}
+qbin=$(python3 -B "$root/cf_paths.py" qemu-bin)
+run=${CF_RUN:-"$(python3 -B "$root/cf_paths.py" data-home)/run-darwin"}
 
 fail() { echo "$*" >&2; exit 1; }
 

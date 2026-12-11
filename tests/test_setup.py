@@ -391,37 +391,43 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(skipped["ok"])
         self.assertTrue(skipped["skipped"])
 
-        with tempfile.TemporaryDirectory() as tmp:
-            local = Path(tmp) / ".local-cf"
-            qbin = local / "qemu-install/bin"
-            executed = []
-            qemu_states = [
-                {"ok": False, "dir": str(qbin), "error": "missing"},
-                {"ok": True, "dir": str(qbin), "version": "QEMU emulator version 9.2.3"},
-            ]
+        for data_path in (".local-cf", "Library/Application Support/CuttlefishMac"):
+            with self.subTest(data_path=data_path), tempfile.TemporaryDirectory() as tmp:
+                local = Path(tmp) / data_path
+                qbin = local / "qemu-install/bin"
+                executed = []
+                qemu_states = [
+                    {"ok": False, "dir": str(qbin), "error": "missing"},
+                    {"ok": True, "dir": str(qbin), "version": "QEMU emulator version 9.2.3"},
+                ]
 
-            def fake_run(cmd, **kwargs):
-                executed.append(cmd)
-                if cmd[0].endswith("patch") and "--dry-run" in cmd:
-                    return MagicMock(returncode=1)
-                return MagicMock(returncode=0, stdout="", stderr="")
+                def fake_run(cmd, **kwargs):
+                    executed.append(cmd)
+                    if cmd[0].endswith("/configure"):
+                        for path in (cmd[0], str(kwargs["cwd"])):
+                            self.assertNotRegex(path, r"[\s:]")
+                        self.assertIn(f"--prefix={qbin.parent}", cmd)
+                    if cmd[0].endswith("patch") and "--dry-run" in cmd:
+                        return MagicMock(returncode=1)
+                    return MagicMock(returncode=0, stdout="", stderr="")
 
-            with patch.object(setup_env.sys, "platform", "darwin"), \
-                    patch.object(setup_env, "LOCAL", local), \
-                    patch.object(setup_env, "QEMU", qbin), \
-                    patch("setup_env.check_qemu", side_effect=qemu_states), \
-                    patch("setup_env.shutil.which", return_value="/usr/bin/xcrun"), \
-                    patch("setup_env.find_binary", side_effect=lambda name: f"/usr/bin/{name}"), \
-                    patch("setup_env._missing_qemu_build_formulae", return_value=["ninja", "pkgconf"]), \
-                    patch("setup_env.subprocess.run", side_effect=fake_run):
-                info = setup_env.build_meta_qemu(brew, install_deps=True)
-            self.assertTrue(info["ok"])
-            self.assertFalse(info["skipped"])
-            self.assertEqual(info["installed_build_deps"], ["ninja", "pkgconf"])
-            self.assertFalse((local / "qemu-build").exists())
-            self.assertTrue(any(cmd[:2] == ["/opt/homebrew/bin/brew", "install"] for cmd in executed))
-            self.assertTrue(any(cmd[0].endswith("/configure") for cmd in executed))
-            self.assertTrue(any(cmd == ["/usr/bin/make", "install"] for cmd in executed))
+                with patch.object(setup_env.sys, "platform", "darwin"), \
+                        patch.object(setup_env, "LOCAL", local), \
+                        patch.object(setup_env, "QEMU", qbin), \
+                        patch("setup_env.check_qemu", side_effect=qemu_states), \
+                        patch("setup_env.shutil.which", return_value="/usr/bin/xcrun"), \
+                        patch("setup_env.find_binary", side_effect=lambda name: f"/usr/bin/{name}"), \
+                        patch("setup_env._missing_qemu_build_formulae", return_value=["ninja", "pkgconf"]), \
+                        patch("setup_env._check_disk", return_value={"ok": True}), \
+                        patch("setup_env.subprocess.run", side_effect=fake_run):
+                    info = setup_env.build_meta_qemu(brew, install_deps=True)
+                self.assertTrue(info["ok"])
+                self.assertFalse(info["skipped"])
+                self.assertEqual(info["installed_build_deps"], ["ninja", "pkgconf"])
+                self.assertFalse((local / "qemu-build").exists())
+                self.assertTrue(any(cmd[:2] == ["/opt/homebrew/bin/brew", "install"] for cmd in executed))
+                self.assertTrue(any(cmd[0].endswith("/configure") for cmd in executed))
+                self.assertTrue(any(cmd == ["/usr/bin/make", "install"] for cmd in executed))
 
     def test_one_command_mac_beta_setup_orchestrates_all_steps(self):
         with tempfile.TemporaryDirectory() as tmp:

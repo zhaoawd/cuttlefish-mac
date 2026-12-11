@@ -40,3 +40,11 @@ def qemu_bin_dir(*, data_dir=None, root=None, env=None):
         return Path(override).expanduser()
     base = data_home(root=root, env=environ) if data_dir is None else Path(data_dir)
     return base / "qemu-install/bin"
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("path", choices=("data-home", "qemu-bin"))
+    print(qemu_bin_dir().resolve() if parser.parse_args().path == "qemu-bin" else data_home())

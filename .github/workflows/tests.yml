@@ -16,6 +16,10 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -B -m unittest discover -s tests -v
+      - name: Check installed wheel outside the checkout
+        run: |
+          python3 -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/cf-wheels" .
+          bash tests/wheel_setup.sh "$RUNNER_TEMP"/cf-wheels/*.whl
       - name: Compile-check macOS native helpers
         if: runner.os == 'macOS'
         run: |

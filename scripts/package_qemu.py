@@ -298,7 +298,7 @@ def package_qemu(prefix: Path, output: Path, *, commit: str, version: str = "9.2
         try:
             with tarfile.open(part, "w:gz") as tar:
                 for path in sorted(stage.rglob("*")):
-                    tar.add(path, arcname=path.relative_to(stage))
+                    tar.add(path, arcname=path.relative_to(stage), recursive=False)
             part.replace(output)
         finally:
             part.unlink(missing_ok=True)

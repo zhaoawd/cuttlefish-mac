@@ -8,7 +8,7 @@ import subprocess
 import time
 
 from instance_store import LOCAL, lock
-from phone import ROOT
+from phone import QEMU, ROOT
 
 NAME = "darwin-1" if platform.system() == "Darwin" else "linux-1"
 
@@ -175,6 +175,8 @@ class CvdHost:
         env = self.client_environment()
         env.update(HOME=str(self.run), CF_RUN=str(self.run), ANDROID_HOST_OUT=str(self.run),
                    ANDROID_PRODUCT_OUT=str(self.run), CUTTLEFISH_INSTANCE="1")
+        if platform.system() == "Darwin":
+            env["QEMU_BINARY_DIR"] = str(QEMU.resolve())
         env.pop("CUTTLEFISH_CONFIG_FILE", None)
         return env
 
