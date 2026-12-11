@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"github.com/gorilla/websocket"
 	"net/http"
 	"net/http/httptest"
@@ -462,5 +463,32 @@ func TestRevokeDuringUpload(t *testing.T) {
 	files, err := os.ReadDir(s.node.filesFor(admin.name))
 	if err != nil || len(files) != 0 || admin.upload != nil {
 		t.Fatal("upload was not cleaned up", files, err)
+	}
+}
+
+func TestNodeCommandBindsInstanceRunDirectory(t *testing.T) {
+	for _, device := range []string{"linux-1", "linux-2", "darwin-64"} {
+		t.Run(device, func(t *testing.T) {
+			run := t.TempDir()
+			_, num, _ := strings.Cut(device, "-")
+			t.Setenv("CF_RUN_"+num, "/stale")
+			t.Setenv("CF_RUN", "/other")
+			cli := filepath.Join(run, "env.py")
+			const script = `import json, os, sys
+device = sys.argv[sys.argv.index("--device") + 1]
+print(json.dumps({"ok": True, "result": [device, os.environ["CF_RUN"], os.environ["CF_RUN_" + device.split("-")[1]]]}))`
+			if err := os.WriteFile(cli, []byte(script), 0600); err != nil {
+				t.Fatal(err)
+			}
+			n := &node{run: run, cli: cli, device: device}
+			out, err := n.command(t.Context(), "10", "device", "status")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got [3]string
+			if err := json.Unmarshal(out, &got); err != nil || got != [3]string{device, run, run} {
+				t.Fatal(string(out), err)
+			}
+		})
 	}
 }

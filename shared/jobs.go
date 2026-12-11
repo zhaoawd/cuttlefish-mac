@@ -224,7 +224,8 @@ func (n *node) command(ctx context.Context, seconds string, args ...string) (jso
 	argv := append([]string{"-B", n.cli, "--json", "--timeout", seconds, "--device", dev}, args...)
 	cmd := exec.CommandContext(ctx, "python3", argv...)
 	if n.run != "" {
-		cmd.Env = append(os.Environ(), "CF_RUN="+n.run)
+		_, number, _ := strings.Cut(dev, "-")
+		cmd.Env = append(os.Environ(), "CF_RUN="+n.run, "CF_RUN_"+number+"="+n.run)
 	}
 	out, err := cmd.Output()
 	var reply struct {
