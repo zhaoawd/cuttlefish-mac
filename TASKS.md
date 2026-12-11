@@ -2,6 +2,28 @@
 
 Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能评测见 [产品实施 TODO](TODO.md)。以下保留各项实验与验收记录。
 
+### 2026-12-11 多实例/多宿主集群、团队 IdP 实时撤权、跨物理机 Ubuntu 内网串流与宿主 GPU/共享纹理原型实测
+
+- **第二台物理机（Ubuntu `x86_64`）跨机内网串流验收**（`192.168.50.116` `enp131s0` → Apple M5 Pro `192.168.50.112:9443/8791`，ICMP RTT `2.53 / 3.09 / 3.61 ms`）：
+  - 在 M5 Pro 签发含 `IP:192.168.50.112` SAN 的 ECDSA 证书并启动单客户端 `lan-relay`（仅放行 `192.168.50.116`），实测非白名单源地址被拒绝。
+  - 在 Ubuntu（Chrome `158.0.8127.88`）执行 [shared_lan.cjs](tests/shared_lan.cjs)：首帧 `331.0 ms`、输入就绪 `339.6 ms`、首次点击变蓝 `478.5 ms`、空格恢复黑色并释放，ICE 选中 `192.168.50.112:8791/tcp`（RTT `3 ms`）。
+  - 执行 [shared_reconnect.cjs](tests/shared_reconnect.cjs)：12/12 连续建连与释放通过（首轮冷连 `328.4 ms`，后续 11 次复用 `281.2–594.3 ms`）。
+  - 执行 [shared_lan_media_check.cjs](tests/shared_lan_media_check.cjs)：核对 `video/VP8`（223 帧）与 `audio/opus`（119 包 / 6343 B，48 kHz 检出 770 Hz `-73.1 dB` 与 1336 Hz `-72.3 dB` 双音，基线 `-100 dB`），并验证租约内 `#reconnect` 媒体重连（`1310 ms`，保留同一 `generation`）。
+  - 执行 [shared_benchmark.cjs](tests/shared_benchmark.cjs)（3 × 100 次跨机触控变色）：三轮 P50 均为 `166.8 ms`，P95 为 `183.8 / 199.7 / 187.7 ms`（网关输入确认 P50 `4.6–5.2 ms`、P95 `6.9–8.5 ms`），全部低于 `220 ms` 门槛。报告归档于 `.local-cf/lan-test/ubuntu-lan/`。
+
+- **多 CVD 实例参数化与同节点双 `crosvm`/KVM 隔离验收**（Apple M5 Pro + Lima `cf-qa`）：
+  - 在 [cvd_host.py](cvd_host.py)、[cfctl.py](cfctl.py)、[cvd_snapshot.py](cvd_snapshot.py)、[cf.sh](cf.sh)、[shared/node_report.py](shared/node_report.py)、[shared/cold_backup.py](shared/cold_backup.py) 及 Go 共享网关（[shared/jobs.go](shared/jobs.go)、[shared/main.go](shared/main.go)、[shared/media.go](shared/media.go)）解除 `1`/`cvd-1`/`linux-1`/`8443` 硬编码，支持 `1..64` 实例号、`CF_RUN_<N>`、ADB `6520+N-1`、`vsock_guest_cid=15+N` 及独立/共享 WebRTC 信令端口自动识别。
+  - 在 `cf-qa` 上以 Btrfs reflink 准备 `web-crosvm-02`，实测 `linux-1`（`6520`、CID `16`、`cvd-1`、`8443`）与 `linux-2`（`6521`、CID `17`、`cvd-2`、`8444`）同时在线并各自挂载 `cf-shared`（`8790`/`8890`）；执行 `linux-1` 正常关机（`2.66s`）与冷重启（`29.91s`，PID `4096 → 4776`，`boot_id` 更新且持久标记保留）全过程中，`linux-2` 保持原 `crosvm` PID `2143`、原 `boot_id` 及独立用户标记零中断。报告：`.local-cf/lan-test/multi-instance/result.json`，复跑：`bash tests/lima_multi_instance.sh <report.json>`。
+- **多宿主集群注册、容量配额放置与失联故障切换验收**：
+  - 新增 [`shared/cmd/cf-cluster`](shared/cmd/cf-cluster/main.go) 与网关心跳上报 [`shared/cluster_reporter.go`](shared/cluster_reporter.go)（上报实时 CVD 健康态、租约占用与 `Statfs` 数据卷可用字节）。
+  - 在 `cf-qa` 双实机实例上验证 `host-a/linux-1` 与 `host-b/linux-2` 注册就绪：`alice` 与 `bob` 分别隔离放置到不同宿主且粘性重连生效；第三用户 `charlie` 在单宿主配额满时被 HTTP `409` 拒绝；终止 `host-a` 网关模拟节点失联后，`2.01s`（`heartbeat-ttl=2s`）检出失联并将 `alice` 自动故障切换至存活节点 `host-b/linux-2`（`failover=true`）。报告：`.local-cf/lan-test/multi-cluster/result.json`，复跑：`bash tests/lima_cluster.sh <report.json>`。
+- **团队 IdP (OIDC + PKCE) 认证代理与实时后台撤权端到端验收**：
+  - 新增 [`shared/cmd/cf-idp-proxy`](shared/cmd/cf-idp-proxy/main.go)（标准 OIDC Discovery、Authorization Code + PKCE `S256`、HMAC-SHA256 会话 Cookie、客户端伪造头剥离、Unix `0600` 套接字反向代理与可选媒体门控），并在 `cf-shared` 增加活跃 WebSocket 会话表与私有控制端点 `/auth/revoke`、`/auth/reload-accounts` 及前端代理登出交互（[shared/ui/app.js](shared/ui/app.js)）。
+  - 通过本机 Chrome（Playwright）+ `cf-qa` 实机 WebRTC 验收：未登录伪造 `X-CF-Verified-User: admin` 返回 `401`、外部访问 `/auth/revoke` 返回 `403`、TCP `8790` 关闭；`alpha` 经 OIDC 登录后 `1323 ms` 解码实机 VP8 视频并就绪输入通道，`bravo` 入队等待；触发 `/auth/backchannel-revoke` 撤权 `alpha` 后 **`7 ms`** 内切断 WebSocket 与 WebRTC 画面并释放租约（且不暴露本地口令框），`bravo` 立即接手实机视频流并通过 `#logout` 完成 IdP 登出。报告：`.local-cf/lan-test/idp-proxy/result.json`，复跑：`bash tests/lima_idp_proxy.sh <report.json>`。
+- **宿主 GPU (`gfxstream/Metal`) 与跨进程 `IOSurface` 共享纹理原型评测**（关闭 Lima 后的干净 Apple M5 Pro）：
+  - 新增 [`mac/shared_texture_proto.m`](mac/shared_texture_proto.m) 与 [`tests/test_shared_texture_proto.py`](tests/test_shared_texture_proto.py)。实测 720×1280 Metal 渲染硬件耗时 P50 `0.035 ms` / P95 `0.059 ms`，叠加 `virtio-gpu-rutabaga` 的 `surfaceless` Pixman 回读（`3.69 MiB/帧`）后墙钟 P95 `0.514 ms`、CPU 开销增至 `4.7×`，且定位到 QEMU 9.2.3 `virtio-gpu-rutabaga.c` 在 `savevm` 时的 `res->image` 空指针崩溃与 3D 状态未序列化缺陷，决定暂不替换默认 `virtio-gpu-pci`/SwiftShader。
+  - 双进程跨进程对照（各 300 帧）：`IOSurface` 零拷贝每帧 IPC 仅 `36 B`，传输+呈现 P95 `13.82 ms`（较 `VideoToolbox` H.264 硬件编解码 `28.34 ms` 降低 `14.52 ms`，双端 CPU `0.67 ms/帧` vs 回读复制 `3.89 ms/帧` / H.264 `1.51 ms/帧`），并通过 BGRA 零色差、`720×1280 → 640×448` 动态缩放旧面回收与关窗最终内核回收校验。报告：`.local-cf/lan-test/gpu-prototype/{gpu_render_bench,shared_texture_bench}.json`。
+
 ### 2026-12-11 `v0.1.0-mac-preview.3` 候选版（`4415284`）合并版一键首装与空 `HOME` 验收
 
 - 在 Apple M5 Pro（macOS 27.2、Python 3.14.5）上从提交 `4415284` 的 `git archive` 干净目录执行合并版单命令 `python3 -B cfctl.py --json setup --install-deps --build-qemu --download-image --name my-phone --install-app --app-dir <tmp>/Applications --strict`：
@@ -35,7 +57,7 @@ Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能�
 - [x] Linux 用户级 systemd 网关和状态采集定时器均为 active，节点报告写入运行目录，磁盘余量不足有单独的失败退出码。实验使用运行时单元。节点及服务（`.local-cf/lan-test/service-check.log`）
 - [x] Mac 双窗口可见及最小化各采样 120 秒，各 25 组。另测横向尺寸与呈现、应用进程重启后显示器归属，以及关闭后释放两个显示器。资源采样（`.local-cf/lan-test/mac-resources/result.json`） · 横向与重启（`.local-cf/lan-test/mac-landscape/result.json`）
 - [x] 同机 HTTPS 入口三轮各 100 次浏览器触摸至视频变色采样全部完成。P50 分别为 166.9、166.9、166.8 ms，P95 分别为 183.9、199.9、183.7 ms。此轮关闭 Mac 个人版测试 VM，Lima 服务端、Mac 转发和 Chrome 均在同一物理机。结果不含 Wi-Fi 空口传输。原始样本（`.local-cf/lan-test/latency.json`）
-- [ ] 跨物理设备 Wi-Fi 和有线性能需相应客户端。真实团队身份按当前计划延后。
+- [ ] 跨物理设备 Wi-Fi 空口性能待测（有线内网已于 2026-12-11 由第二台物理机 Ubuntu 客户端验收）；生产团队身份源待接入。
 
 ### 共享 Web 与 Mac 个人版首轮实施
 
@@ -50,7 +72,7 @@ Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能�
 - [x] 本机共享网关 3 × 100 次浏览器输入至解码视频变色测量完成。每轮 P95 为 117.4、117.5、117.4 ms。原始样本（`.local-cf/performance/shared-lab/latency.json`）
 - [x] 管理员从浏览器启动 Android 并确认在线，耗时 29.41 秒。关机并确认状态耗时 3.27 秒。两项均提交了相同标识的重复请求。启动（`.local-cf/performance/shared-lab/admin-start.json`） · 关机（`.local-cf/performance/shared-lab/admin-stop.json`）
 - [x] 共享网关通过 Go 竞态检测与静态检查，身份代理用例覆盖账号映射、缺失、未知和重复身份，以及本地凭据模式。Python 离线用例 57 项，44 项通过，13 项按环境跳过。离线记录（`.local-cf/performance/remaining-offline.log`）
-- [ ] 目标内网可达性由获授权网段的第二台客户端验收；真实团队身份源待指定。
+- [ ] 目标内网有线可达性与媒体延迟已于 2026-12-11 由第二台物理机（Ubuntu）验收；生产环境真实团队身份源待指定。
 
 
 - [x] 在本机编译 Meta QEMU 9.2.3。验证 HVF、Cocoa、slirp 和 vhost-user 均被编入。

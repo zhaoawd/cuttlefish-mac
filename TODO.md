@@ -1,6 +1,6 @@
 # Android 共享 Web 版与 Mac 个人版实施计划
 
-更新于 2026-11-26。范围依据是两种用途：内网用户通过浏览器接续操作同一台 Android VM；Mac 用户在自己的机器上运行 Android，并可将不同应用放到独立窗口。本文的勾选状态表示仓库已有实现及验收记录。历史实验、构建编号和日志位置见 [TASKS.md](TASKS.md)，复跑说明见 [README.md](README.md)。
+更新于 2026-12-11。范围依据是两种用途：内网用户通过浏览器接续操作同一台 Android VM（或由多宿主协调器按配额放置独立实例）；Mac 用户在自己的机器上运行 Android，并可将不同应用放到独立窗口。本文的勾选状态表示仓库已有实现及验收记录。历史实验、构建编号和日志位置见 [TASKS.md](TASKS.md)，复跑说明见 [README.md](README.md)。
 
 ## 交付目标与设计取舍
 
@@ -35,7 +35,7 @@ Mac 启动器 ── cfctl ── 在目标虚拟显示器启动 Android 应用
 
 ## 本机交付进度
 
-最终验收时，原共享设备和节点检查计时器均在线，现有普通账号通过浏览器触摸、键盘和释放测试；个人版性能实例已关机。三轮 Lima 冷启动均可操作，关机归档已在新目录启动并读回随机标记。Web 固定视频晚间三轮 P95 均为 33.3 ms，满足本机门槛；此前 30 fps 串流下的 50 ms 仍待解释。Mac 独立窗口模式三轮同时滚动已达到每窗每秒至少 30 个不同画面，Cocoa 主窗口同时开启的对照仍有掉帧。真实第二台客户端、团队身份源、实际告警接收端及部署保留期仍取决于目标环境；整机睡眠与异机灾备依用户决定暂缓。最终网页检查（`.local-cf/lan-test/final-user-entry.json`） · 运行服务（`.local-cf/lan-test/final-services.log`） · [完整性能与恢复结果](PERFORMANCE.md)
+最终验收时，原共享设备和节点检查计时器均在线，现有普通账号通过浏览器触摸、键盘和释放测试；个人版性能实例已关机。三轮 Lima 冷启动均可操作，关机归档已在新目录启动并读回随机标记。Web 固定视频晚间三轮 P95 均为 33.3 ms，满足本机门槛；此前 30 fps 串流下的 50 ms 仍待解释。Mac 独立窗口模式三轮同时滚动已达到每窗每秒至少 30 个不同画面，Cocoa 主窗口同时开启的对照仍有掉帧。真实第二台物理客户端有线内网串流及 Mac 个人版整机睡眠已验收；Wi-Fi 空口延迟、生产团队身份源、实际告警接收端、部署保留期与异机灾备（以及共享版 Lima 节点睡眠）仍取决于目标环境或依用户决定暂缓。最终网页检查（`.local-cf/lan-test/final-user-entry.json`） · 运行服务（`.local-cf/lan-test/final-services.log`） · [完整性能与恢复结果](PERFORMANCE.md)
 
 | 交付项 | 实际结果 | 证据 |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ Mac 两个静态应用窗口在可见和最小化状态各采样 120 秒，每�
 
 - [x] **共用测试环境。** 专用直启克隆、输入变色与固定速度滚动页面、来宾帧时间采样和宿主窗口变色回归已通过。报告含 APK 摘要、来宾指纹及 QEMU 参数。下文列出复跑命令和采样边界。
 - [x] **本机 Web 串流。** Chrome 在已启动的 CVD 上完成两次连接、触控、键盘和音频回归。
-- [ ] **目标内网串流。** 用户当前没有第二台物理设备，保留现有单客户端白名单。取得设备后从获准地址复验内网访问。实测首帧、连续画面、触控、键盘、音频和断线重连，记录使用的编解码器和网络路径。当前 Linux 启动参数已打开 WebRTC，Darwin 默认关闭。通过条件为浏览器能完成一次应用操作并读回结果。[Linux 启动实现](cvd_host.py) · [Darwin 配置](cf.sh)
+- [x] **目标内网串流。** 已于 2026-12-11 使用真实第二台物理客户端 Ubuntu `x86_64`（`kolarU`、`enp131s0` `192.168.50.116`、Chrome `158.0.8127.88`）通过局域网访问 Apple M5 Pro（`192.168.50.112`、`lan-relay` 单客户端白名单 `9443`/`8791`，非白名单源地址被拒绝，ICMP RTT 平均 `3.09 ms`）完成全量验收：首帧 `331.0 ms`、输入就绪 `339.6 ms`、首次触摸变蓝 `478.5 ms`、空格恢复黑色并释放；核对 `video/VP8`（223 帧连续解码）与 `audio/opus`（48 kHz 检出 770/1336 Hz 双音，`-73.1 / -72.3 dB`，信噪比 > 26 dB）、ICE TCP 候选 `192.168.50.112:8791`（RTT `3–4 ms`）；12/12 连续重连（首轮 `328.4 ms`，复用 `281–594 ms`）与租约内重连（`1310 ms`）全部通过；3 × 100 次跨机触控变色延迟 P50 均为 `166.8 ms`，P95 为 `183.8 / 199.7 / 187.7 ms`（均低于 `220 ms` 门槛）。当前 Linux 启动参数已打开 WebRTC，Darwin 默认关闭。原始报告（`.local-cf/lan-test/ubuntu-lan/`） · [Linux 启动实现](cvd_host.py) · [媒体与音轨校验](tests/shared_lan_media_check.cjs)
 - [x] **Mac 应用独立窗口。** 已在一台 VM 上按包打开两个独立显示器，核对两应用的点击记录和显示器 ID、调整窗口后的来宾尺寸与解码纹理，以及关闭一个窗口后另一个应用继续响应。实测使用 Android 软件 AVC 编码、Mac VideoToolbox 解码和 Metal 呈现。[双窗口回归](tests/mac_windows.py) · 本机验收记录（`.local-cf/performance/windows-live-log/result.json`）
 
 嵌套 Linux 的 QEMU/KVM 对照中，浏览器 Chrome 已发现 `cvd-1`、ICE 已连接，等待 45 秒后视频元素仍为空，控制台报告 `Unknown display id: 0`。启动日志给出 QEMU 输出 `-vnc 127.0.0.1:544`，WebRTC 同时监听 Wayland 套接字。尚缺 QEMU 向该套接字提交帧的证据。浏览器报告（`.local-cf/performance/web-lima-01/result.json`） · 宿主日志摘要（`.local-cf/performance/web-lima-01/host.txt`）
@@ -80,7 +80,7 @@ Mac 两个静态应用窗口在可见和最小化状态各采样 120 秒，每�
 ### 阶段二：交付一台内网共享手机
 
 - [x] **本机账号与设备页。** 三账号回环测试覆盖未登录页面、普通用户的管理权限限制、管理员的安装包列表、排队退出和持有人退出。接手者收到画面且输入通道就绪。单客户端 HTTPS 入口完成退出、重新领取及后续触摸和键盘复测。设备健康状态与领取条件另有模拟节点回归。回环角色回归（`.local-cf/lan-test/logout-roles-01.json`） · HTTPS 退出回归（`.local-cf/lan-test/logout-lan-01.json`） · [状态用例](shared/main_test.go)
-- [ ] **团队登录。** 受信 Unix 套接字的身份映射已通过回归。接入团队现有身份源后，在目标环境验证登录、登出、撤权和节点内部 API、ADB、原始串流入口的访问范围。
+- [ ] **团队登录。** 受信 Unix 套接字身份映射、内置 OIDC + PKCE S256 认证代理 [`cf-idp-proxy`](shared/cmd/cf-idp-proxy/main.go)、网关私有控制端点实时撤权（`/auth/revoke`、`/auth/reload-accounts`）及代理模式登出交互均已实现，并通过本机 Chrome（Playwright）+ 实机 WebRTC 串流回归（首帧与输入就绪 `1323 ms`，后台实时撤权断流与退租 `7 ms`，队列次席接手与 IdP 登出、伪造头 `401` 与内部端点 `403` 隔离均通过，报告位于 `.local-cf/lan-test/idp-proxy/result.json`）。待接入目标环境真实团队身份源 Issuer URL 后完成生产上线验收。[复跑脚本](tests/lima_idp_proxy.sh)
 - [x] **独占控制与会话撤销。** 按设备保存控制者、租约期限和会话代次。验证两人同时申请时只有一人成功；主动释放、断线过期或管理员收回后，撤销旧媒体会话、输入通道及未执行的控制命令。用两个浏览器证明旧标签页无法继续看画面或输入，接手者可继续原有 Android 任务。
 - [x] **单设备状态与后台任务。** 网关按 CVD 目录绑定设备并核对实际状态，串行执行启停、安装与诊断。任务记录含请求标识、操作人、结果与耗时。重启回归覆盖中断任务和重复请求。启动（`.local-cf/performance/shared-lab/admin-start.json`） · 关机（`.local-cf/performance/shared-lab/admin-stop.json`） · [回归用例](shared/main_test.go)
 - [x] **实验节点资产记录。** 记录 Lima 节点、CVD 数据目录、实例名及经设备校验后取得的 Android 构建指纹。离线报告保留同一设备最后核实的构建和时间。报告与定时检查（`.local-cf/lan-test/service-check.log`）
@@ -106,9 +106,9 @@ Mac 两个静态应用窗口在可见和最小化状态各采样 120 秒，每�
 
 | 待办 | 启动条件 | 完成条件或暂缓依据 |
 | --- | --- | --- |
-| [ ] 宿主 GPU 渲染原型 | 阶段一或三显示来宾 SwiftShader 绘制占用主要帧时间，且导致目标负载不达标 | 在同一输出路径上比较现有后端与 gfxstream/Metal 候选后端，复核像素、外设、重启及所需快照能力。记录 CPU、GPU、P95 帧时间和兼容性代价，再决定是否采用。 |
-| [ ] 本地共享纹理原型 | 本地独立窗口的编码、回读或排队占用主要延迟 | 固定渲染后端，对照视频与共享纹理路径；核对跨进程资源共享、色彩、同步、尺寸变化和释放。通过跟踪确认是否消除目标复制或编解码，再评估净收益。 |
-| [ ] 多 VM 与多宿主 | 需要用户数据隔离，或单宿主实测容量不能满足需求 | 先参数化 CVD 实例号、目录、端口和 vsock CID，验证独立启停；再按需要增加节点注册、容量配额、放置和节点失联恢复。用两实例证明重启一台不影响另一台。 |
+| [x] 宿主 GPU 渲染原型 | 阶段一或三显示来宾 SwiftShader 绘制占用主要帧时间，且导致目标负载不达标 | 已在 Apple M5 Pro 实测 Metal 硬件渲染 720×1280（GPU P50 `0.035 ms` / P95 `0.059 ms`；叠加 `virtio-gpu-rutabaga` 的 `surfaceless` Pixman 同步回读 `3.69 MiB/帧` 后墙钟 P95 `0.514 ms`、CPU 增至 `4.7×`），并核查来宾 `14781626` 内置 `vulkan.ranchu.so` 与 `composer.ranchu.apex`。源码复核发现 Meta QEMU 9.2.3 的 `virtio-gpu-rutabaga.c` 未序列化 3D 上下文，且 2D 资源未分配 `res->image` 会在 `savevm` 时触发空指针崩溃、破坏 `snapshot live-save/restore`；同时独立窗口由 `scrcpy` 虚拟显示器软编主导而非主显示器 `virtio-gpu`。结论：**暂不替换默认后端**，保留 SwiftShader 与完整快照/睡眠能力。实测报告（`.local-cf/lan-test/gpu-prototype/gpu_render_bench.json`） |
+| [x] 本地共享纹理原型 | 本地独立窗口的编码、回读或排队占用主要延迟 | 已构建双进程 [`mac/shared_texture_proto.m`](mac/shared_texture_proto.m) 原型与回归 [`tests/test_shared_texture_proto.py`](tests/test_shared_texture_proto.py)，固定 Apple M5 Pro Metal 后端对照 `IOSurface` 零拷贝、`getBytes:` 回读+套接字复制、`VideoToolbox` H.264 硬件编解码三条路径（各 300 帧 + `720×1280 → 640×448` 动态缩放）。`IOSurface` 路径每帧 IPC 仅 `36 B`（消除 `3.69 MiB/帧` 复制与来宾 `155%` `media.swcodec` CPU），传输+呈现 P95 由 H.264 的 `28.34 ms` 降至 `13.82 ms`（净省 `14.52 ms`），双端总 CPU 由 `3.89 ms/帧`（回读复制）/ `1.51 ms/帧`（硬件编解码）降至 `0.67 ms/帧`，色彩零偏差、缩放旧面与关窗最终 `IOSurface` 内核回收全部通过。同时确认 macOS 默认禁止非全局 `IOSurfaceID` 跨进程查找，产品化须走 XPC/Mach port 传递与来宾 `virtio-gpu` blob 映射。实测报告（`.local-cf/lan-test/gpu-prototype/shared_texture_bench.json`） |
+| [x] 多 VM 与多宿主 | 需要用户数据隔离，或单宿主实测容量不能满足需求 | 已参数化 Python/Shell/Go 全栈 CVD 实例号（`1..64`）、`CF_RUN_<N>` 目录、ADB 端口（`6520+N-1`）、`vsock_guest_cid`（`15+N`）与 WebRTC 信令端口（`8443+N-1`），并在本机 Lima 实测 `linux-1` 与 `linux-2` 并发运行及 `linux-1` 关机重启（`2.66s + 29.91s`）期间 `linux-2` PID、`boot_id` 与隔离数据零中断（`.local-cf/lan-test/multi-instance/result.json`）。新增集群协调器 [`cf-cluster`](shared/cmd/cf-cluster/main.go) 与网关 `-cluster-url` 心跳上报，实机验证多节点注册、单宿主/磁盘余量配额拦截（HTTP `409`）、用户粘性隔离放置及节点失联 `2.01s` 自动故障切换（`.local-cf/lan-test/multi-cluster/result.json`）。[双实例回归](tests/lima_multi_instance.sh) · [集群回归](tests/lima_cluster.sh) |
 
 AndroMeld 官网描述了实体手机执行 Android 应用、Mac 显示独立窗口的模式。从逐应用窗口这一现象无法判断本地 VM 的帧传输方式。[产品说明及 FAQ](https://andromeld.catchingnow.com/)
 
