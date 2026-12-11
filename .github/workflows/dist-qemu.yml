@@ -7,13 +7,6 @@ on:
         description: Optional GitHub Release tag to upload assets to (leave empty for artifact-only)
         required: false
         default: ""
-  push:
-    branches:
-      - feat/dist-and-data-home
-    paths:
-      - .github/workflows/dist-qemu.yml
-      - scripts/package_qemu.py
-      - scripts/package_aosp_tools.py
 
 permissions:
   contents: write

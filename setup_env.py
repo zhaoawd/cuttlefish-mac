@@ -392,8 +392,10 @@ def ensure_aosp_tools(aosp_dir=None, *, archive_urls=None, archive_sha256=None):
     if not missing:
         return results
 
-    mirror_urls = list(archive_urls) if archive_urls is not None else []
-    if not mirror_urls:
+    if archive_urls is not None:
+        mirror_urls = list(archive_urls)
+    else:
+        mirror_urls = []
         env_url = os.environ.get("CF_AOSP_TOOLS_URL", "").strip()
         if env_url:
             mirror_urls.append(env_url)

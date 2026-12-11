@@ -52,13 +52,16 @@ python3 -B cfctl.py setup \
   --qemu-url https://github.com/zhaoawd/cuttlefish-mac/releases/download/<TAG>/cuttlefish-qemu-9.2.3-5bcef396b9e1-darwin-arm64.tar.gz \
   --qemu-sha256 <SHA256>
 
-# 方式 C：manifests/dist.json 填入公开 URL 与 SHA-256 后直接一键使用
+# 方式 C：直接使用 manifests/dist.json 指向的公开资产（dist-assets-v1，已实测 2 分 23 秒完成下载安装与组装）
 python3 -B cfctl.py setup --install-deps --prebuilt-qemu --download-image --name my-phone --install-app --strict
 ```
 
 ## 3. 镜像与 AOSP 组装工具再分发（`manifests/dist.json`）
 
-- [manifests/dist.json](../manifests/dist.json) 集中固定 Android 16 CI 构建 `14781626`（997.8 MiB，AOSP `userdebug`，不含 GMS）、AOSP 组装工具（`<1 MiB`）与 Meta QEMU 9.2.3 的版本、SHA-256 与多镜像源列表。
+- [manifests/dist.json](../manifests/dist.json) 已接入公开资产 Release [`dist-assets-v1`](https://github.com/zhaoawd/cuttlefish-mac/releases/tag/dist-assets-v1)，固定以下校验资产：
+  - `cuttlefish-qemu-9.2.3-5bcef396b9e1-darwin-arm64.tar.gz`（32.8 MiB，`min_macos: 15.0`，GitHub Actions `macos-15` 构建）
+  - `cuttlefish-aosp-tools-android-16.0.0_r1.tar.gz`（1.8 MiB）
+  - `aosp_cf_arm64_only_phone-img-14781626.zip`（997.8 MiB，AOSP `userdebug`，无 GMS；主源 GitHub Releases，备用源 `ci.android.com`）
 - 打包 `<1 MiB` 的 AOSP 组装工具包：
   ```sh
   python3 -B scripts/package_aosp_tools.py --out dist/cuttlefish-aosp-tools-android-16.0.0_r1.tar.gz

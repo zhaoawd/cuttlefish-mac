@@ -256,8 +256,9 @@ class DistributionAndDataHomeTests(unittest.TestCase):
                     patch("setup_env.shutil.disk_usage", return_value=MagicMock(free=5 * 1024 ** 3)):
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     setup_env.install_prebuilt_qemu(archive=archive, expected_sha256="0" * 64)
-                with self.assertRaisesRegex(ValueError, "必须提供 SHA-256"):
-                    setup_env.install_prebuilt_qemu(urls=["https://example.invalid/qemu.tar.gz"])
+                with patch.object(setup_env, "DEFAULT_QEMU_ARCHIVE_SHA256", ""):
+                    with self.assertRaisesRegex(ValueError, "必须提供 SHA-256"):
+                        setup_env.install_prebuilt_qemu(urls=["https://example.invalid/qemu.tar.gz"])
 
                 info = setup_env.install_prebuilt_qemu(archive=archive, expected_sha256=sha)
                 self.assertTrue(info["ok"])

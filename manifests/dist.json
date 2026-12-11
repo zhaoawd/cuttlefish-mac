@@ -7,14 +7,17 @@
     "sha256": "e6bdd6ec3a3e20112bccc477a24b397fec3cb78e8aef5390bdddc8f12f77467b",
     "min_download_gib": 1,
     "urls": [
+      "https://github.com/zhaoawd/cuttlefish-mac/releases/download/dist-assets-v1/aosp_cf_arm64_only_phone-img-14781626.zip",
       "https://ci.android.com/builds/submitted/14781626/aosp_cf_arm64_only_phone-userdebug/latest/raw/aosp_cf_arm64_only_phone-img-14781626.zip"
     ]
   },
   "aosp_tools": {
     "tag": "android-16.0.0_r1",
     "archive_filename": "cuttlefish-aosp-tools-android-16.0.0_r1.tar.gz",
-    "archive_sha256": "",
-    "archive_urls": [],
+    "archive_sha256": "d9e49f927915dfdc68709e69f44e6d24d6cea5cd38da66860579eaca9987ca79",
+    "archive_urls": [
+      "https://github.com/zhaoawd/cuttlefish-mac/releases/download/dist-assets-v1/cuttlefish-aosp-tools-android-16.0.0_r1.tar.gz"
+    ],
     "repos": [
       {
         "rel": "external/avb",
@@ -34,8 +37,11 @@
     "commit": "5bcef396b9e1fed3da3f7c296dd3853ea1e0dc8a",
     "darwin_arm64": {
       "filename": "cuttlefish-qemu-9.2.3-5bcef396b9e1-darwin-arm64.tar.gz",
-      "sha256": "",
-      "urls": []
+      "sha256": "a9434442071fdeb736286a8672845f3d78b3ce52962e62d7805e7d659a53966b",
+      "min_macos": "15.0",
+      "urls": [
+        "https://github.com/zhaoawd/cuttlefish-mac/releases/download/dist-assets-v1/cuttlefish-qemu-9.2.3-5bcef396b9e1-darwin-arm64.tar.gz"
+      ]
     }
   }
 }

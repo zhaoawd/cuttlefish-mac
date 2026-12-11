@@ -337,8 +337,8 @@ class SetupTests(unittest.TestCase):
 
             with patch("setup_env.find_binary", return_value="/usr/bin/git"), \
                     patch("setup_env.subprocess.run", side_effect=fake_run):
-                first = setup_env.ensure_aosp_tools(aosp)
-                second = setup_env.ensure_aosp_tools(aosp)
+                first = setup_env.ensure_aosp_tools(aosp, archive_urls=[])
+                second = setup_env.ensure_aosp_tools(aosp, archive_urls=[])
             self.assertEqual(len(cloned), 2)
             self.assertTrue(all(item["downloaded"] for item in first))
             self.assertTrue(all(not item["downloaded"] for item in second))
@@ -770,10 +770,14 @@ class SetupTests(unittest.TestCase):
                     patch("setup_env.shutil.disk_usage", return_value=MagicMock(free=2 * 1024 ** 3)), \
                     patch("setup_env.subprocess.run", side_effect=interrupted_then_resumed):
                 with self.assertRaisesRegex(RuntimeError, "断点续传"):
-                    setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
+                    setup_env.download_guest_image(
+                        dest_dir=guest_dir, url="https://example.invalid/img.zip", expected_sha256=expected
+                    )
                 part_file = guest_dir / f".{setup_env.DEFAULT_GUEST_FILENAME}.part"
                 self.assertTrue(part_file.is_file())
-                target, info = setup_env.download_guest_image(dest_dir=guest_dir, expected_sha256=expected)
+                target, info = setup_env.download_guest_image(
+                    dest_dir=guest_dir, url="https://example.invalid/img.zip", expected_sha256=expected
+                )
             self.assertEqual(target.read_bytes(), full)
             self.assertTrue(info["resumed"])
             self.assertFalse(part_file.exists())
@@ -799,7 +803,9 @@ class SetupTests(unittest.TestCase):
             with patch("setup_env.find_binary", return_value="/usr/bin/curl"), \
                     patch("setup_env.shutil.disk_usage", return_value=MagicMock(free=2 * 1024 ** 3)), \
                     patch("setup_env.subprocess.run", side_effect=range_reject_then_full):
-                target2, info2 = setup_env.download_guest_image(dest_dir=range_dir, expected_sha256=expected)
+                target2, info2 = setup_env.download_guest_image(
+                    dest_dir=range_dir, url="https://example.invalid/img.zip", expected_sha256=expected
+                )
             self.assertEqual(target2.read_bytes(), full)
             self.assertFalse(info2["resumed"])
             self.assertEqual(len(range_calls), 2)
