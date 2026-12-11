@@ -3,7 +3,12 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")" && pwd -P)
 qbin=$(python3 -B "$root/cf_paths.py" qemu-bin)
-run=${CF_RUN:-"$(python3 -B "$root/cf_paths.py" data-home)/run-darwin"}
+num=${CF_INSTANCE_NUM:-1}
+[[ $num =~ ^[1-9][0-9]*$ ]] && (( num >= 1 && num <= 64 )) || { echo "无效的 Cuttlefish 实例号: $num" >&2; exit 2; }
+run_var="CF_RUN_${num}"
+default_suffix="run-darwin"
+if (( num > 1 )); then default_suffix="run-darwin-${num}"; fi
+run=${!run_var:-${CF_RUN:-"$(python3 -B "$root/cf_paths.py" data-home)/${default_suffix}"}}
 
 fail() { echo "$*" >&2; exit 1; }
 
@@ -31,8 +36,8 @@ case ${1:-} in
     for img in boot.img vendor_boot.img etc/bootloader_aarch64/bootloader.qemu; do
       [[ -s "$img" ]] || fail "缺少 $img"
     done
-    exec env HOME="$PWD" ANDROID_HOST_OUT="$PWD" ANDROID_PRODUCT_OUT="$PWD" \
-      ./bin/launch_cvd --base_instance_num=1 --daemon --vm_manager=qemu_cli \
+    exec env HOME="$PWD" ANDROID_HOST_OUT="$PWD" ANDROID_PRODUCT_OUT="$PWD" CUTTLEFISH_INSTANCE="$num" CF_INSTANCE_NUM="$num" \
+      ./bin/launch_cvd --base_instance_num="$num" --daemon --vm_manager=qemu_cli \
       --qemu_binary_dir="$qbin" --gpu_mode=guest_swiftshader --device_external_network=slirp \
       --extra_bootconfig_args=androidboot.wifi_impl=virt_wifi \
       --vhost_user_vsock=true --start_webrtc=false --report_anonymous_usage_stats=n
@@ -42,7 +47,7 @@ case ${1:-} in
     command -v adb >/dev/null || fail "缺少 adb"
     env -u ADB_SERVER_SOCKET -u ANDROID_ADB_SERVER_ADDRESS -u ANDROID_ADB_SERVER_PORT \
       adb -L tcp:localhost:5037 start-server
-    ctl=(python3 -B "$root/cfctl.py" --device darwin-1)
+    ctl=(python3 -B "$root/cfctl.py" --device "darwin-$num")
     export CF_RUN="$run"
     "${ctl[@]}" --timeout 240 device wait >/dev/null
     abi=$("${ctl[@]}" shell getprop ro.product.cpu.abi)
@@ -58,7 +63,7 @@ case ${1:-} in
     ;;
   stop)
     cd "$run"
-    exec env HOME="$PWD" ANDROID_HOST_OUT="$PWD" ./bin/stop_cvd --instance_num=1
+    exec env HOME="$PWD" ANDROID_HOST_OUT="$PWD" ./bin/stop_cvd --instance_num="$num"
     ;;
   *) echo "用法: $0 {hvf|start|verify|stop}" >&2; exit 2 ;;
 esac

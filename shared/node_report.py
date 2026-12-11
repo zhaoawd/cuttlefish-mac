@@ -10,6 +10,12 @@ import sys
 import tempfile
 
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+from cvd_host import cvd_device_name, detect_instance_num
+
+
 def storage(path, minimum):
     stat = os.statvfs(path)
     free = stat.f_bavail * stat.f_frsize
@@ -17,10 +23,12 @@ def storage(path, minimum):
             "below_minimum": free < minimum}
 
 
-def inspect(run, cli, minimum):
+def inspect(run, cli, minimum, device=None):
+    target_device = device or cvd_device_name(detect_instance_num(run))
+
     def query(*args):
         proc = subprocess.run([sys.executable, "-B", str(cli), "--json", "--timeout", "12",
-                               "--device", "linux-1", *args], timeout=20, capture_output=True,
+                               "--device", target_device, *args], timeout=20, capture_output=True,
                               text=True, env={**os.environ, "CF_RUN": str(run)})
         reply = json.loads(proc.stdout)
         if proc.returncode or not reply.get("ok"):
@@ -31,7 +39,7 @@ def inspect(run, cli, minimum):
     if run.stat().st_dev != Path("/").stat().st_dev:
         volumes["root"] = storage(Path("/"), minimum)
     result = {"timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-              "node": socket.gethostname(), "run": str(run), "device": "linux-1", "storage": volumes}
+              "node": socket.gethostname(), "run": str(run), "device": target_device, "storage": volumes}
     try:
         state = query("device", "status")
         result["status"] = state
@@ -58,13 +66,14 @@ def last_verified(report, previous):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, required=True)
+    parser.add_argument("--device", help="可选的目标实例名（默认从运行目录配置推断）")
     parser.add_argument("--cfctl", type=Path, default=Path(__file__).resolve().parents[1] / "cfctl.py")
     parser.add_argument("--minimum-gib", type=int, required=True, help="任一卷低于此值时退出码为 2")
     parser.add_argument("--output", type=Path, help="将最新报告原子写入此节点记录文件")
     opt = parser.parse_args()
     if opt.minimum_gib < 0:
         parser.error("磁盘余量阈值须非负")
-    report = inspect(opt.run.resolve(strict=True), opt.cfctl, opt.minimum_gib << 30)
+    report = inspect(opt.run.resolve(strict=True), opt.cfctl, opt.minimum_gib << 30, device=opt.device)
     previous = {}
     if opt.output and opt.output.exists():
         previous = json.loads(opt.output.read_text())

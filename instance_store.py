@@ -119,7 +119,13 @@ def allocate_port(port, entries):
     raise ValueError("ADB 端口已分配或不可用")
 
 
+def reserved_cvd_name(name):
+    return bool(re.fullmatch(r"(darwin|linux)-[1-9][0-9]*", name))
+
+
 def register_instance(root, stage, name, port, deadline):
+    if reserved_cvd_name(name):
+        raise ValueError(f"实例名保留供 Cuttlefish 使用：{name}")
     with lock(root / "registry.lock", deadline=deadline):
         entries = devices()
         if name in entries or (root / name).exists():
@@ -135,7 +141,7 @@ def clone(device, name, port, clean):
     directory = device.directory
     root = home()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if name in ("darwin-1", "linux-1") or name in devices() or (root / name).exists():
+    if reserved_cvd_name(name) or name in devices() or (root / name).exists():
         raise ValueError(f"实例已存在：{name}")
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=root) as tmp:
         stage = Path(tmp) / "data"

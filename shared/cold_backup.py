@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -14,7 +15,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from cvd_host import CvdHost
+from cvd_host import CvdHost, detect_instance_num
 
 
 def digest(path):
@@ -30,9 +31,10 @@ def export(run, dest):
     dest = dest.resolve()
     if dest.is_relative_to(run) or dest.exists():
         raise ValueError("备份需要运行目录以外的新目录")
-    host = CvdHost(run)
-    if not host.config.is_file():
-        raise ValueError("缺少已组装的实例 1 配置")
+    if not (run / "cuttlefish/assembly/cuttlefish_config.json").is_file():
+        raise ValueError("缺少已组装的实例配置")
+    num = detect_instance_num(run)
+    host = CvdHost(run, num)
     from cfctl import Device
     with ExitStack() as stack:
         for guard in (run / ".cfctl-control.lock", run / ".cf-shared/gateway.lock"):
@@ -48,7 +50,7 @@ def export(run, dest):
             result = Path(temp) / "backup"
             result.mkdir(mode=0o700)
             names, links = [], {}
-            excluded = {".cf-shared", ".cfctl-control.lock", "cuttlefish/instances/cvd-1/logs"}
+            excluded = {".cf-shared", ".cfctl-control.lock", f"cuttlefish/instances/{host.cvd_id}/logs"}
             for parent, dirs, files in os.walk(run):
                 for name in dirs[:] + files:
                     p = Path(parent) / name
@@ -66,10 +68,12 @@ def export(run, dest):
                     elif p.is_file() or p.is_dir():
                         names.append(os.fsencode(rel))
             archive = result / "disk.tar.zst"
-            subprocess.run(["tar", "--sparse", "--hard-dereference", "--use-compress-program=zstd -T2 -3",
+            gnu_tar = shutil.which("gtar") or "tar"
+            subprocess.run([gnu_tar, "--sparse", "--hard-dereference", "--use-compress-program=zstd -T2 -3",
                             "-cf", archive, "-C", run, "--no-recursion", "--null", "-T", "-"],
                            input=b"\0".join(names) + b"\0", check=True)
-            manifest = {"version": 1, "run": str(run), "sha256": digest(archive), "links": links}
+            manifest = {"version": 1, "run": str(run), "instance_num": num,
+                        "sha256": digest(archive), "links": links}
             (result / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
             if dest.exists():
                 raise FileExistsError(dest)

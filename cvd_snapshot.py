@@ -93,7 +93,7 @@ def writable_disks(qmp, host):
              "drive-virtio-disk2": host.directory / "sdcard_overlay.img"}
     blocks = {b["device"]: b["inserted"] for b in qmp("query-block") if "inserted" in b}
     if blocks.keys() != paths.keys():
-        raise RuntimeError("QMP 磁盘集合与实例 1 不符")
+        raise RuntimeError(f"QMP 磁盘集合与实例 {host.instance_num} 不符")
     for key, block in blocks.items():
         if block["drv"] != "qcow2" or block["ro"] or not paths[key].samefile(block["file"]):
             raise RuntimeError("可写磁盘与此运行目录的快照配置不符")
@@ -115,7 +115,7 @@ def operate(device, action, name, connection):
         state = host.processes(device)
         if state["conflict"] or not all(state[k] for k in ("host_running", "qemu", "owns_port")) or not host.monitor:
             raise RuntimeError("无法确认当前实例的 QEMU 和端口归属")
-        config = json.loads(host.config.read_text())["instances"]["1"]
+        config = json.loads(host.config.read_text())["instances"][str(host.instance_num)]
         sockets = {"input": host.monitor.parent / "keyboard.sock",
                    "vsock": Path(f'/tmp/vsock_{config["vsock_guest_cid"]}_{os.getuid()}/vhost.socket')}
         with connection(host.monitor, device.deadline) as qmp:

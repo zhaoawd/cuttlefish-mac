@@ -15,7 +15,10 @@ ECHO = "31ec2624-6bd9-48e4-af07-69570abe8c81"
 
 def instance_port(directory):
     cfg = json.loads((directory / "cuttlefish/assembly/cuttlefish_config.json").read_text())
-    item = cfg["instances"]["1"]
+    instances = cfg.get("instances") or {}
+    if len(instances) != 1:
+        raise ValueError("Cuttlefish 配置须包含单个实例")
+    item = next(iter(instances.values()))
     log = (Path(item["instance_dir"]) / "logs/launcher.log").read_text(errors="replace")
     connectors = re.findall(r"\] --connector_instance_num=(\d+)\s*$", log, re.M)
     index = int(connectors[-1]) if connectors else 1

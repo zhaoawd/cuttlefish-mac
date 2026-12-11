@@ -18,7 +18,10 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 
-from cvd_host import CvdHost, NAME as CVD_NAME, tcp_listeners, run_directory
+from cvd_host import (
+    CvdHost, NAME as CVD_NAME, configured_extra_cvd_numbers,
+    cvd_device_name, parse_cvd_device, run_directory, tcp_listeners,
+)
 from instance_store import BUILTINS, LOCAL, OVERLAY, clone, delete_clone, devices, lock, snapshot, valid_name
 from phone import ROOT, disk_directory, persistent_disk, vm_headless, vm_network, vm_running
 
@@ -33,8 +36,10 @@ class Device:
     def __init__(self, name, timeout):
         entries = devices()
         self.cvd = None
-        if name == CVD_NAME and name not in entries:
-            self.bind_cvd(CvdHost(run_directory()))
+        cvd_num = parse_cvd_device(name) if name not in entries else None
+        if cvd_num is not None:
+            host_dir = run_directory() if cvd_num == 1 else run_directory(cvd_num)
+            self.bind_cvd(CvdHost(host_dir, cvd_num))
         elif name not in entries:
             raise ValueError(f"未知实例：{name}")
         else:
@@ -79,7 +84,7 @@ class Device:
             owner = tcp_listeners(self, self.port) == {pid}
         boot = False
         # 嵌套 Linux 首次启动时，ADB 已在线但拉起 shell 仍可能需要数秒。
-        probe_timeout = 20 if self.cvd and self.name == "linux-1" else 2
+        probe_timeout = 20 if self.cvd and self.name.startswith("linux-") else 2
         state = "unknown"
         try:
             state = self.adb("get-state", check=False, limit=2)
@@ -404,7 +409,8 @@ def diagnose(device):
             remaining = device.deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("QMP 诊断超时")
-            state["qmp"] = qmp_status(path, min(remaining, 3), include_kvm=device.name == "linux-1")
+            state["qmp"] = qmp_status(path, min(remaining, 3),
+                                      include_kvm=bool(device.cvd and device.name.startswith("linux-")))
         except (OSError, ValueError, RuntimeError) as exc:
             state["qmp_error"] = str(exc)
     else:
@@ -431,7 +437,7 @@ class UiTimeout(TimeoutError):
         folder = Path(tempfile.mkdtemp(prefix=device.name + "-", dir=root))
         self.artifacts = {}
         self.capture_errors = {}
-        capture_timeout = 60 if device.name == "linux-1" and os.environ.get("CF_LINUX_ACCEL") == "tcg" else 5
+        capture_timeout = 60 if device.name.startswith("linux-") and os.environ.get("CF_LINUX_ACCEL") == "tcg" else 5
         for name in ("tree.xml", "screen.png"):
             try:
                 capture = Device(device.name, capture_timeout)
@@ -455,7 +461,7 @@ def execute(args, *, artifacts=None, max_timeout=None):
     if args.timeout is None:
         args.timeout = 240 if args.group == "snapshot" or (
             args.group == "device" and args.action in ("clone", "start", "stop")) else 30
-        if args.device == "linux-1":
+        if args.device and re.fullmatch(r"linux-[1-9][0-9]*", args.device):
             if args.group == "device" and args.action in ("start", "wait"):
                 args.timeout = 2400
             elif os.environ.get("CF_LINUX_ACCEL") == "tcg":
@@ -475,6 +481,10 @@ def execute(args, *, artifacts=None, max_timeout=None):
                  if name not in BUILTINS or directory.is_dir()]
         if CVD_NAME not in names and run_directory().is_dir():
             names.append(CVD_NAME)
+        for num in configured_extra_cvd_numbers():
+            extra_name = cvd_device_name(num)
+            if extra_name not in names:
+                names.append(extra_name)
         return [Device(name, args.timeout).status() for name in names]
     if args.device is None:
         raise ValueError("请用 --device 指定实例")
@@ -496,7 +506,7 @@ def execute(args, *, artifacts=None, max_timeout=None):
         return d.cvd.lifecycle(d, action, reconnect_snapshots=True)
     if d.cvd:
         if args.group == "snapshot" and action.startswith("live-"):
-            if d.name == "darwin-1" and (d.cvd.run / ".cfctl-reconnect").is_dir():
+            if d.name.startswith("darwin-") and (d.cvd.run / ".cfctl-reconnect").is_dir():
                 from cvd_snapshot import operate
                 return operate(d, action, getattr(args, "name", None), qmp_connection)
 

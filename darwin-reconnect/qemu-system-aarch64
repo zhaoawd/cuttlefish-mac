@@ -18,10 +18,11 @@ for arg in sys.argv[1:]:
                      f"{arg},bus=rp-{name},id=cf-{name}"])
     elif args and args[-1] == "-drive" and "id=drive-virtio-disk1" in fields:
         run = Path(os.environ["CF_RUN"]).resolve()
-        source = run / "cuttlefish/instances/cvd-1/persistent_composite.img"
+        num = os.environ.get("CF_INSTANCE_NUM") or os.environ.get("CUTTLEFISH_INSTANCE") or "1"
+        source = run / f"cuttlefish/instances/cvd-{num}/persistent_composite.img"
         disk = run / ".cfctl-reconnect/persistent.qcow2"
         if f"file={source}" not in fields:
-            sys.exit("持久分区与实例 1 的运行目录不符")
+            sys.exit(f"持久分区与实例 {num} 的运行目录不符")
         if not disk.exists():
             with tempfile.TemporaryDirectory(dir=disk.parent) as tmp:
                 converted = Path(tmp) / "persistent.qcow2"

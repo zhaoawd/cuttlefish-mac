@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import cfctl
-from cvd_host import CvdHost, NAME
+from cvd_host import CvdHost, NAME, detect_instance_num, parse_cvd_device, run_directory
 
 
 class CvdTests(unittest.TestCase):
@@ -203,6 +203,124 @@ class CvdTests(unittest.TestCase):
             self.assertEqual(proc.stdout.splitlines(), [*args[:-1], ram.replace("/regular", "/huge,,pages")])
             bad = subprocess.run([launcher, "-object", pmem], env=env, capture_output=True)
             self.assertNotEqual(bad.returncode, 0)
+
+    def test_multi_instance_parameterization_and_process_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp1, tempfile.TemporaryDirectory() as tmp2:
+            run1, run2 = Path(tmp1).resolve(), Path(tmp2).resolve()
+            cfg2 = run2 / "cuttlefish/assembly/cuttlefish_config.json"
+            cfg2.parent.mkdir(parents=True)
+            cfg2.write_text(json.dumps({
+                "root_dir": str(run2 / "cuttlefish"),
+                "instances_uds_dir": "/tmp/cf_avd_1000",
+                "webrtc_sig_server_port": 8443,
+                "instances": {
+                    "2": {
+                        "instance_dir": str(run2 / "cuttlefish/instances/cvd-2"),
+                        "adb_host_port": 6521,
+                        "serial_number": "CUTTLEFISHCVD02",
+                        "vm_manager": "crosvm",
+                        "vsock_guest_cid": 17,
+                        "webrtc_device_id": "cvd-2",
+                        "webrtc_start_sig_server": True,
+                    }
+                },
+            }))
+            with patch("cvd_host.platform.system", return_value="Linux"):
+                self.assertEqual(parse_cvd_device("linux-2"), 2)
+                self.assertIsNone(parse_cvd_device("darwin-2"))
+                with self.assertRaises(ValueError):
+                    parse_cvd_device("linux-0")
+                with patch.dict(os.environ, {"CF_RUN": str(run1), "CF_RUN_2": str(run2)}, clear=False):
+                    self.assertEqual(run_directory(1), run1)
+                    self.assertEqual(run_directory(2), run2)
+                    dev2 = cfctl.Device("linux-2", 10)
+                    self.assertEqual(dev2.port, 6521)
+                    self.assertEqual(dev2.serial, "127.0.0.1:6521")
+                    self.assertEqual(dev2.cvd.instance_num, 2)
+                    self.assertEqual(dev2.cvd.cvd_id, "cvd-2")
+                    self.assertEqual(dev2.cvd.vsock_cid, 17)
+                    self.assertEqual(dev2.cvd.webrtc_sig_port, 8444)
+                    self.assertEqual(dev2.cvd.crosvm_socket,
+                                     Path("/tmp/cf_avd_1000/cvd-2/internal/crosvm_control.sock"))
+                self.assertEqual(detect_instance_num(run2), 2)
+
+                # A running cvd-1 in another directory must NOT mark cvd-2 as conflicting,
+                # whereas a second cvd-2 in another directory MUST be flagged as conflict.
+                host2 = CvdHost(run2, 2)
+                rows = "10 1 run_cvd\n20 1 run_cvd\n21 20 crosvm"
+                links = {
+                    Path("/proc/10/cwd"): run1 / "cuttlefish/instances/cvd-1",
+                    Path("/proc/20/cwd"): host2.directory,
+                }
+                d = Mock()
+                d.run.side_effect = [rows, "20"]
+                argv = f"crosvm\0run\0--socket={host2.crosvm_socket}\0".encode()
+                with patch.object(Path, "readlink", autospec=True, side_effect=lambda p: links[p]), \
+                        patch.object(Path, "read_bytes", return_value=argv):
+                    state = host2.processes(d)
+                self.assertEqual(state, dict(host_running=True, qemu=False, crosvm=True,
+                                             owns_port=True, conflict=False))
+
+                dup_links = {
+                    Path("/proc/10/cwd"): Path("/other/cuttlefish/instances/cvd-2"),
+                    Path("/proc/20/cwd"): host2.directory,
+                }
+                d = Mock()
+                d.run.side_effect = [rows, "20"]
+                with patch.object(Path, "readlink", autospec=True, side_effect=lambda p: dup_links[p]), \
+                        patch.object(Path, "read_bytes", return_value=argv):
+                    self.assertTrue(host2.processes(d)["conflict"])
+
+    def test_cold_backup_supports_non_default_instance_num(self):
+        import io
+        import shutil
+        import tarfile
+        from shared.cold_backup import export, restore
+
+        if not shutil.which("zstd"):
+            self.skipTest("需要 zstd")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            run2 = base / "run-2"
+            inst2 = run2 / "cuttlefish/instances/cvd-2"
+            (inst2 / "logs").mkdir(parents=True)
+            (inst2 / "logs/kernel.log").write_text("ephemeral log")
+            (inst2 / "overlay.img").write_bytes(b"instance-2-overlay")
+            cfg = run2 / "cuttlefish/assembly/cuttlefish_config.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text(json.dumps({
+                "root_dir": str(run2 / "cuttlefish"),
+                "instances": {"2": {
+                    "instance_dir": str(inst2),
+                    "adb_host_port": 6521,
+                    "serial_number": "CVD02",
+                }},
+            }))
+            backup = base / "backup-2"
+            restored = base / "restored-2"
+            offline = dict(host_running=False, qemu=False, owns_port=False, conflict=False)
+
+            real_run = subprocess.run
+
+            def fake_gnu_tar(cmd, *, input, check):
+                archive_path = Path(cmd[cmd.index("-cf") + 1])
+                entries = [os.fsdecode(item) for item in input.split(b"\0") if item]
+                raw = io.BytesIO()
+                with tarfile.open(fileobj=raw, mode="w") as tf:
+                    for rel in entries:
+                        tf.add(run2 / rel, arcname=rel, recursive=False)
+                archive_path.write_bytes(real_run(["zstd", "-qc"], input=raw.getvalue(),
+                                                  stdout=subprocess.PIPE, check=True).stdout)
+
+            with patch.object(CvdHost, "processes", return_value=offline), \
+                    patch("shared.cold_backup.subprocess.run", side_effect=fake_gnu_tar):
+                export(run2, backup)
+            manifest = json.loads((backup / "manifest.json").read_text())
+            self.assertEqual(manifest["instance_num"], 2)
+            restore(backup, restored)
+            self.assertEqual((restored / "cuttlefish/instances/cvd-2/overlay.img").read_bytes(),
+                             b"instance-2-overlay")
+            self.assertFalse((restored / "cuttlefish/instances/cvd-2/logs").exists())
 
 
 @unittest.skipUnless(os.environ.get("CF_TEST_DARWIN_CYCLE") == "1" and NAME == "darwin-1",

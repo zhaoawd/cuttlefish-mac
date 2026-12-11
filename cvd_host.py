@@ -1,4 +1,4 @@
-"""Cuttlefish instance 1 的运行配置、宿主进程和正常关机。"""
+"""Cuttlefish 实例（1..64）的运行配置、宿主进程和正常关机。"""
 import json
 import os
 from pathlib import Path
@@ -11,10 +11,69 @@ from instance_store import LOCAL, lock
 from phone import QEMU, ROOT
 
 NAME = "darwin-1" if platform.system() == "Darwin" else "linux-1"
+MAX_INSTANCE_NUM = 64
 
 
-def run_directory():
-    return Path(os.environ.get("CF_RUN", LOCAL / ("run-" + platform.system().lower()))).resolve()
+def cvd_prefix():
+    return "darwin" if platform.system() == "Darwin" else "linux"
+
+
+def validate_instance_num(instance_num):
+    if type(instance_num) is not int or not 1 <= instance_num <= MAX_INSTANCE_NUM:
+        raise ValueError(f"Cuttlefish 实例号须在 1..{MAX_INSTANCE_NUM} 之间")
+    return instance_num
+
+
+def cvd_device_name(instance_num=1):
+    return f"{cvd_prefix()}-{validate_instance_num(instance_num)}"
+
+
+def parse_cvd_device(name):
+    if not isinstance(name, str):
+        return None
+    prefix, sep, suffix = name.partition("-")
+    if not (sep and prefix == cvd_prefix() and suffix.isascii() and suffix.isdecimal()):
+        return None
+    num = int(suffix)
+    if suffix != str(num) or not 1 <= num <= MAX_INSTANCE_NUM:
+        raise ValueError(f"Cuttlefish 实例号须在 1..{MAX_INSTANCE_NUM} 之间")
+    return num
+
+
+def detect_instance_num(directory):
+    config_path = Path(directory) / "cuttlefish/assembly/cuttlefish_config.json"
+    if not config_path.is_file():
+        return 1
+    instances = json.loads(config_path.read_text()).get("instances")
+    if not isinstance(instances, dict) or len(instances) != 1:
+        raise ValueError("Cuttlefish 配置须包含单个已组装实例")
+    key = next(iter(instances))
+    if not (isinstance(key, str) and key.isascii() and key.isdecimal()):
+        raise ValueError("Cuttlefish 配置中的实例号无效")
+    return validate_instance_num(int(key))
+
+
+def run_directory(instance_num=1):
+    validate_instance_num(instance_num)
+    specific = os.environ.get(f"CF_RUN_{instance_num}")
+    if specific:
+        return Path(specific).resolve()
+    common = os.environ.get("CF_RUN")
+    if common:
+        return Path(common).resolve()
+    suffix = f"run-{cvd_prefix()}" if instance_num == 1 else f"run-{cvd_prefix()}-{instance_num}"
+    return (LOCAL / suffix).resolve()
+
+
+def configured_extra_cvd_numbers():
+    numbers = []
+    prefix = f"run-{cvd_prefix()}-"
+    for num in range(2, MAX_INSTANCE_NUM + 1):
+        specific = os.environ.get(f"CF_RUN_{num}")
+        candidate = Path(specific).resolve() if specific else (LOCAL / f"{prefix}{num}").resolve()
+        if candidate.is_dir():
+            numbers.append(num)
+    return numbers
 
 
 def tcp_listeners(device, port):
@@ -54,32 +113,53 @@ def tcp_listeners(device, port):
 
 
 class CvdHost:
-    def __init__(self, directory):
+    def __init__(self, directory, instance_num=1):
+        validate_instance_num(instance_num)
+        self.instance_num = instance_num
+        self.cvd_id = f"cvd-{instance_num}"
+        key = str(instance_num)
         self.run = directory
-        self.directory = directory / "cuttlefish/instances/cvd-1"
+        self.directory = directory / f"cuttlefish/instances/{self.cvd_id}"
         self.config = directory / "cuttlefish/assembly/cuttlefish_config.json"
-        self.port = 6520
+        self.port = 6520 + instance_num - 1
+        raw_cid = os.environ.get(f"CF_VSOCK_CID_{instance_num}") or os.environ.get("CF_VSOCK_CID")
+        if raw_cid is not None:
+            if not (raw_cid.isascii() and raw_cid.isdecimal() and int(raw_cid) >= 3):
+                raise ValueError("Cuttlefish 的 vsock CID 须为不小于 3 的整数")
+            self.vsock_cid = int(raw_cid)
+        else:
+            self.vsock_cid = 15 + instance_num
+        self.webrtc_device_id = self.cvd_id
+        self.webrtc_sig_port = 8443 + instance_num - 1
         self.serial = None
         self.monitor = None
         self.vm_manager = None
         self.crosvm_socket = None
         if self.config.exists():
             config = json.loads(self.config.read_text())
-            item = config.get("instances", {}).get("1", {})
-            if not all(item.get(key) for key in ("instance_dir", "adb_host_port", "serial_number")):
-                raise ValueError("Cuttlefish 配置缺少实例 1 的目录、端口或序列号")
+            item = config.get("instances", {}).get(key, {})
+            if not all(item.get(field) for field in ("instance_dir", "adb_host_port", "serial_number")):
+                raise ValueError(f"Cuttlefish 配置缺少实例 {key} 的目录、端口或序列号")
             if (Path(item["instance_dir"]).resolve() != self.directory or
                     Path(config.get("root_dir", "")).resolve() != directory / "cuttlefish"):
                 raise ValueError("Cuttlefish 配置指向其他运行目录")
-            if platform.system() == "Linux" and set(config["instances"]) != {"1"}:
-                raise ValueError("Linux 运行目录须仅包含 Cuttlefish 实例 1")
+            if platform.system() == "Linux" and set(config["instances"]) != {key}:
+                raise ValueError(f"Linux 运行目录须仅包含 Cuttlefish 实例 {key}")
             self.vm_manager = item.get("vm_manager") or config.get("vm_manager", "qemu_cli")
             self.port = item["adb_host_port"]
             self.serial = item["serial_number"]
             if type(self.port) != int or not 1 <= self.port <= 65535 or not self.serial:
                 raise ValueError("Cuttlefish 的 ADB 配置无效")
+            if type(item.get("vsock_guest_cid")) is int and item["vsock_guest_cid"] >= 3:
+                self.vsock_cid = item["vsock_guest_cid"]
+            if item.get("webrtc_device_id"):
+                self.webrtc_device_id = item["webrtc_device_id"]
+            sig_port = config.get("webrtc_sig_server_port")
+            if (not item.get("webrtc_start_sig_server") and not item.get("webrtc_start_sig_server_proxy")
+                    and type(sig_port) is int and 1 <= sig_port <= 65535 and sig_port != 443):
+                self.webrtc_sig_port = sig_port
             if config.get("instances_uds_dir"):
-                internal = Path(config["instances_uds_dir"]) / "cvd-1/internal"
+                internal = Path(config["instances_uds_dir"]) / f"{self.cvd_id}/internal"
                 if self.vm_manager == "crosvm":
                     self.crosvm_socket = internal / "crosvm_control.sock"
                 else:
@@ -97,7 +177,7 @@ class CvdHost:
         members = set()
         foreign = False
         if registry.is_file():
-            entry = json.loads(registry.read_text()).get("instances", {}).get("1", {})
+            entry = json.loads(registry.read_text()).get("instances", {}).get(str(self.instance_num), {})
             pid = str(entry.get("run_cvd_pid", ""))
             if pid.isdecimal() and pid in pids("-x", "run_cvd"):
                 if Path(entry.get("config_path", "")).resolve() == self.config.resolve():
@@ -135,7 +215,7 @@ class CvdHost:
                 continue
             if directory == self.directory:
                 roots.add(pid)
-            elif directory.parts[-3:] == ("cuttlefish", "instances", "cvd-1"):
+            elif directory.parts[-3:] == ("cuttlefish", "instances", self.cvd_id):
                 foreign = True
 
         def belongs(pid):
@@ -173,8 +253,9 @@ class CvdHost:
 
     def environment(self):
         env = self.client_environment()
+        key = str(self.instance_num)
         env.update(HOME=str(self.run), CF_RUN=str(self.run), ANDROID_HOST_OUT=str(self.run),
-                   ANDROID_PRODUCT_OUT=str(self.run), CUTTLEFISH_INSTANCE="1")
+                   ANDROID_PRODUCT_OUT=str(self.run), CUTTLEFISH_INSTANCE=key, CF_INSTANCE_NUM=key)
         if platform.system() == "Darwin":
             env["QEMU_BINARY_DIR"] = str(QEMU.resolve())
         env.pop("CUTTLEFISH_CONFIG_FILE", None)
@@ -211,9 +292,11 @@ class CvdHost:
                         virt_wifi = os.environ.get("CF_KVM_VIRT_WIFI") == "1"
                         if manager == "crosvm" and (accel != "kvm" or os.environ.get("CF_KVM_HUGETLBFS") or virt_wifi):
                             raise ValueError("crosvm 需要 KVM，并使用独立于 QEMU 的内存和网络配置")
-                        cmd = [self.run / "bin/launch_cvd", "--daemon", "--base_instance_num=1",
+                        cmd = [self.run / "bin/launch_cvd", "--daemon",
+                               f"--base_instance_num={self.instance_num}",
                                f"--vm_manager={manager}", "--gpu_mode=guest_swiftshader",
-                               "--start_webrtc=true", "--vsock_guest_cid=16",
+                               "--start_webrtc=true", f"--webrtc_device_id={self.cvd_id}",
+                               f"--vsock_guest_cid={self.vsock_cid}",
                                "--cpus=2", "--memory_mb=3072", "--report_anonymous_usage_stats=n"]
                         if virt_wifi and accel != "kvm":
                             raise ValueError("CF_KVM_VIRT_WIFI 需要 Linux KVM")
@@ -240,13 +323,16 @@ class CvdHost:
                                               timeout=max(0.01, d.deadline - time.monotonic()))
                     if proc.returncode:
                         raise RuntimeError(f"launch_cvd 启动失败，见 {out.name}")
-                    d.bind_cvd(CvdHost(self.run))
+                    d.bind_cvd(CvdHost(self.run, self.instance_num))
                 return d.ready(wait=True)
             if force:
                 if not state["host_running"]:
                     raise RuntimeError("未找到所选 Cuttlefish 宿主进程")
             else:
                 identity = d.status()
+                if identity.get("adb") == "timeout" and identity.get("host_running") and identity.get("owns_port"):
+                    time.sleep(0.5)
+                    identity = d.status()
                 if (identity["conflict"] or not identity["host_running"] or not (identity["qemu"] or identity.get("crosvm"))
                         or not identity["owns_port"] or not identity.get("serial_matches")):
                     raise RuntimeError(f"{d.name} 的 ADB 未就绪：{identity}")
@@ -267,7 +353,7 @@ class CvdHost:
             cmd = [self.run / "bin/stop_cvd"]
             env = self.environment()
             if platform.system() == "Darwin":
-                cmd.append("--instance_num=1")
+                cmd.append(f"--instance_num={self.instance_num}")
             else:
                 env["CUTTLEFISH_CONFIG_FILE"] = str(self.config)
             d.run(cmd, env=env)
