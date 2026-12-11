@@ -109,7 +109,9 @@ CF_CLUSTER_NODE_TOKEN="$NODE_TOK" /path/to/cf-shared -run "$CF_RUN_2" -cfctl "$P
 
 客户端或上层入口通过 `POST /api/placements/acquire`（`{"user":"alice"}`）取得满足单宿主并发配额与磁盘余量阈值的粘性实例地址；当某宿主心跳超时或状态异常时，`cf-cluster` 自动将受影响用户的下次请求故障切换至存活宿主（`failover: true`）。本机双节点实机回归见 `bash tests/lima_cluster.sh 新报告.json`。
 
-三个 Lima 回归入口使用已配置的 `cf-qa`、`/mnt/parity` 只读共享目录和 QA CVD 数据卷。先准备 `web-crosvm-01`、测试账号清单和设备镜像；首次创建 `web-crosvm-02` 时，双实例用例会按需将专用 QA 卷扩至 54 GiB，随后可运行集群用例。入口从当前检出复制测试脚本和 Python 模块，构建 Linux/arm64 网关及对应工具。IdP 用例使用本机回环端口 8943、8910、18991，需要 Chrome 和 Playwright；可用 `CF_PLAYWRIGHT_PYTHON` 指定装有 Python Playwright 的解释器。节点一次执行一个用例。运行期间会暂停原有共享服务，并在退出时恢复测试前的实例及服务启停状态。双实例用例会重启第一台 Android 实例。
+三个 Lima 回归入口使用已配置的 `cf-qa`、`/mnt/parity` 只读共享目录和 QA CVD 数据卷。先准备 `web-crosvm-01`、测试账号清单和设备镜像；首次创建 `web-crosvm-02` 时，双实例用例会按需将专用 QA 卷扩至 54 GiB，随后可运行集群用例。入口从当前检出复制测试脚本和 Python 模块，构建 Linux/arm64 网关及对应工具。IdP 用例使用本机回环端口 8943、8910、18991，需要 Chrome 和 Playwright；可用 `CF_PLAYWRIGHT_PYTHON` 指定装有 Python Playwright 的解释器。节点一次执行一个用例。来宾先把本轮夹具复制到自己的临时目录，再记录实例和服务状态。初始实例须已停止或 Android 已就绪。双实例用例会重启第一台 Android 实例。
+
+用例退出时，来宾清理本轮的隔离标记，按初始状态恢复并复查实例，重新启动先前处于 active 的服务或定时器。恢复失败会返回非零退出码。SSH 断连后的清理使用来宾临时目录中的文件。离线故障用例和专用节点的实测范围见[验收记录](../TASKS.md)。
 
 ## 使用与存储
 

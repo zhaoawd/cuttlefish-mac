@@ -2,6 +2,25 @@
 
 Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能评测见 [产品实施 TODO](TODO.md)。以下保留各项实验与验收记录。
 
+### 2026-12-11 至 12 日 Lima 失败退出恢复复验
+
+| 检查 | 实验设置与结果 |
+| --- | --- |
+| 本地 Python 套件 | Darwin/arm64，Python 3.12.13 与 3.14.5 分别执行 `python3 -B -m unittest discover -s tests -v`。各发现 143 项，128 项通过，15 项按条件跳过，包含单独启用的真实 SSH 断连用例。 |
+| 实例恢复 | 离线故障注入覆盖初始已就绪和已停止的实例在启动中途失败、初始已处于半启动状态、实例归属冲突，以及启动命令返回成功但实例仍未就绪。检查清理退出码和最终实例状态。 |
+| 挂载与标记 | 挂载替身在记录挂载后向来宾脚本发送 `TERM`，验证本次挂载已卸载、异源挂载保留。双实例脚本通过命令替身写入两个标记，随后注入报告失败和一个实例离线，验证已有同名文件内容、两个实例的标记清理和运行状态。 |
+| 入口与 SSH | 在空共享目录中执行三个仓库入口，核对 SSH 选中的脚本、用例、文件内容和构建目标。将入口还原到 `9453b00` 后，三个子用例分别失败。离线测试还在删除宿主暂存副本后分别注入 HUP、标准输入 EOF 和管道保持打开但心跳中断，检查实例与服务恢复。 |
+
+在 `cf-qa` 上另建 128 MiB 临时 Btrfs 镜像。挂载命令成功返回、脚本执行下一条命令之前发送 TERM，来宾脚本以 143 退出，复核挂载点已卸载（`.local-cf/lan-test/review-lima-recovery/mount-term.log`）。半启动的两种初始状态和已有 Android 文件保留由离线故障注入覆盖。GitHub Actions 通过 unittest discovery 收集离线用例，本轮完整套件结果来自 macOS。
+
+专用节点 `cf-qa` 的双实例首轮在启动 `linux-2` 时退出 1。清理输出记录一次正常关机和一次强制停止，两次均确认宿主进程停止且端口关闭。下一项实机检查取得验收锁后确认节点空闲。首轮启动缓慢的原因未查明。正常关闭并重新启动 Lima 后，双实例复跑通过。`linux-1` 正常关机耗时 5.19 s，重启耗时 41.74 s。`linux-2` 在此过程中保持 PID 2131、原 `boot_id` 和标记内容（`.local-cf/lan-test/review-lima-recovery/multi-retry.json`）。
+
+真实 SSH 断连回归在 `linux-1` 启动就绪后删除宿主暂存目录，终止本轮 SSH 客户端，再用独立连接获取验收锁。复核 QA 数据卷已卸载，无活动的 `run_cvd` 或 `crosvm`，端口 5037 无监听，网关服务和节点报告定时器均为 inactive。首轮依赖 EOF 或 HUP。客户端退出后，曾观察到来宾继续等待读取。完整试次耗时 155.91 s。最终版本每 5 s 发送心跳，来宾连续 30 s 未读到心跳时请求退出。Bash 可能在前台命令结束后才执行清理。该版本的完整断连试次耗时 78.59 s，含启动与复核（`.local-cf/lan-test/review-lima-recovery/disconnect-final.log`）。
+
+最终版本的测试 IdP 与本机 Chrome 完成 7 项浏览器检查（`.local-cf/lan-test/review-lima-recovery/idp-final.json`）。在同一节点随后执行集群用例时，`linux-2` 的 `launch_cvd` 在 599.97 s 后超时，验收返回非零。清理输出记录两次正常关机。独立 SSH 检查确认数据卷已卸载，两个 systemd 单元均为 inactive，节点仅监听 DNS 和 SSH。正常关闭并重新启动 Lima 后，使用相同的 600 s 启动超时复跑集群入口通过。两个逻辑宿主均就绪，配额拒绝返回 HTTP 409，网关失联检测耗时 2.01 s，重新申请获配备用实例（`.local-cf/lan-test/review-lima-recovery/cluster-final-cold.json`）。
+
+最后核对两个 CVD 均已停止、QA 卷已卸载、网关服务与定时器均为 inactive，节点仅监听 DNS 和 SSH（`.local-cf/lan-test/review-lima-recovery/final-state.log`）。随后正常关闭 `cf-qa`，`limactl list` 返回测试前的 `Stopped`。
+
 ### 2026-12-11 共享网关评审修复与本地 CI 复跑
 
 | 检查 | 环境与命令 | 结果 |
