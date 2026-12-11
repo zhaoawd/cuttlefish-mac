@@ -3,6 +3,8 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import select
+import shlex
 import shutil
 import signal
 import subprocess
@@ -103,6 +105,7 @@ else:
                               capture_output=True, text=True, timeout=20)
 
     def assert_initial_state(self):
+        self.assertTrue((self.home / "linux-1").is_file(), "linux-1 was left stopped")
         self.assertEqual((self.home / "linux-1").read_text(), "ready")
         self.assertFalse((self.home / "linux-2").exists())
         self.assertTrue((self.home / "cf-shared.service").exists())
@@ -168,7 +171,10 @@ esac""")
     def test_ssh_eof_after_host_stage_is_removed(self):
         self.check_ssh_loss(hangup=False)
 
-    def check_ssh_loss(self, hangup):
+    def test_ssh_channel_stays_open_after_host_loss(self):
+        self.check_ssh_loss(hangup=False, silent=True)
+
+    def check_ssh_loss(self, hangup, silent=False):
         # Model the ordering where the host has already discarded its share
         # before sshd delivers EOF or HUP to the still-running guest.
         stage = self.home / "host-stage"
@@ -186,10 +192,17 @@ esac""")
                     self.assertLess(time.monotonic(), deadline, "guest did not enter scenario")
                     time.sleep(0.02)
                 shutil.rmtree(stage)
-                guest.stdin.close()
+                if silent:
+                    guest.stdin.write("alive\n")
+                    guest.stdin.flush()
+                else:
+                    guest.stdin.close()
                 if hangup:
                     guest.send_signal(signal.SIGHUP)
-                status = guest.wait(timeout=6)
+                try:
+                    status = guest.wait(timeout=40 if silent else 6)
+                except subprocess.TimeoutExpired:
+                    self.fail("guest did not exit after losing contact with the host")
             finally:
                 (self.home / "end").touch()
                 guest.wait(timeout=8)
@@ -263,3 +276,45 @@ raise SystemExit(17)
             files = list((self.home / f"android-linux-{num}").iterdir())
             self.assertEqual([(f.name, f.read_text()) for f in files],
                              [("multi_isolation_marker", "pre-existing")])
+
+
+@unittest.skipUnless(os.environ.get("CF_TEST_LIMA_DISCONNECT") == "1", "requires dedicated idle cf-qa guest")
+class LimaTransportTests(unittest.TestCase):
+    def test_ssh_client_loss_restores_idle_guest(self):
+        ssh = ["ssh", "-T", "-F", str(runner.SSH_CONFIG), "-o", "ControlPath=none",
+               "-o", "ControlMaster=no", "-o", "ConnectTimeout=10", "lima-cf-qa"]
+        lock = "cf-qa-acceptance.lock"
+        # Run these checks while holding the same lock as the acceptance scripts.
+        idle = """set -eu
+if mountpoint -q "$HOME/cvd-qa"; then exit 1; fi
+test -z "$(ps -eo stat=,comm= | awk '$1 !~ /^Z/ && ($2 == "run_cvd" || $2 == "crosvm") {print}')"
+test -z "$(ss -Hltn 'sport = :5037')"
+for unit in cf-shared.service cf-node-report.timer; do
+  test "$(systemctl --user show --property=ActiveState --value "$unit")" = inactive
+done"""
+
+        def check_idle():
+            subprocess.run([*ssh, "flock", "-w", "180", lock, "bash", "-c", shlex.quote(idle)],
+                           check=True, timeout=200)
+
+        check_idle()
+        with tempfile.TemporaryDirectory(dir=runner.SHARE, prefix="cf-disconnect-") as directory:
+            stage = Path(directory)
+            runner.stage("multi", stage)
+            (stage / "multi.sh").write_text(
+                '[[ ${initial_vm[1]} == off && ${initial_vm[2]} == off ]]\n'
+                'cvd 1 start >/dev/null\nprintf "ready\\n"\nwhile :; do sleep 1; done\n'
+            )
+            with subprocess.Popen([*ssh, "flock", "-n", "-o", lock, "bash",
+                                   f"/mnt/parity/{stage.name}/guest.sh", "multi", "--ssh"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+                try:
+                    with runner.keepalive(client.stdin):
+                        readable, _, _ = select.select([client.stdout], [], [], 680)
+                        self.assertTrue(readable, "CVD did not become ready")
+                        self.assertEqual(client.stdout.readline(), b"ready\n")
+                    shutil.rmtree(stage)
+                finally:
+                    client.kill()
+                    client.wait(timeout=10)
+                    check_idle()

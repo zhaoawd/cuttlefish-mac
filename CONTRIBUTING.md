@@ -34,6 +34,12 @@ When testing changes that affect QEMU boot, `prepare_phone.py`, macOS app window
 - Test starting an instance (`cfctl.py --device my-phone device start --app-windows`), opening/closing a detached app window (`window open --detach com.android.settings`), running `doctor`, and graceful `device stop`.
 - Never commit files under `.local-cf/` (all local builds, downloaded ZIPs, and VM disks stay gitignored).
 
+The offline Lima tests exercise the three shell entrypoints and inject guest lifecycle failures using command substitutes. To test loss of an actual SSH connection, start the dedicated `cf-qa` Lima guest with the QA volume unmounted, both CVDs stopped, the ADB listener closed, and the gateway service and node timer inactive. The test starts one CVD, removes its host-side staging directory, terminates its SSH client, and checks the guest again over a separate connection.
+
+```sh
+CF_TEST_LIMA_DISCONNECT=1 python3 -B -m unittest discover -s tests -p test_lima_acceptance.py -k test_ssh_client_loss_restores_idle_guest -v
+```
+
 ## Pull Request Checklist
 
 - Keep changes focused and minimal.

@@ -54,5 +54,8 @@ done
 [[ "$(curl --noproxy '*' -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8943/session)" == "401" ]]
 
 printf '%s\n' ready
-# The host closes stdin after the browser run, including on failure.
-read -r _ || true
+if [[ ${2:-} == --ssh ]]; then
+  while [[ ! -e $work/browser-finished ]]; do sleep 0.2; done
+else
+  read -r _ || true
+fi

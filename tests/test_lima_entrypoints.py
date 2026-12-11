@@ -31,7 +31,7 @@ class LimaEntrypointTests(unittest.TestCase):
 if [ "$1" != -e ]; then echo '{"ok": true}' > "$4"; fi
 """,
                 "ssh": """#!/usr/bin/env python3
-import os, select, sys
+import os, sys
 from pathlib import Path
 root = Path(os.environ["CHECKOUT"])
 args = sys.argv[sys.argv.index("lima-cf-qa") + 1:]
@@ -50,11 +50,11 @@ if case != "multi":
     binary = {"cluster": "cf-cluster", "idp": "cf-idp-proxy"}[case]
     assert (stage / binary).read_text().strip() == "./cmd/" + binary
 (root / ("ssh-" + case)).touch()
+assert sys.stdin.readline().strip() == "alive"
 if case == "idp":
     print("ready", flush=True)
-    assert sys.stdin.read() == ""
+    assert "done" in sys.stdin.read().splitlines()
 else:
-    assert not select.select([sys.stdin], [], [], 0)[0], "SSH stdin was closed before cleanup"
     print('{"ok": true}')
 """,
             }

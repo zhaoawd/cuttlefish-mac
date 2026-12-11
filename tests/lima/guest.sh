@@ -82,10 +82,19 @@ trap 'exit 141' PIPE
 cp -R . "$work/fixture"
 cd "$work/fixture"
 source ./state.sh
-if [[ ${2:-} == --ssh && $mode != idp ]]; then
+if [[ ${2:-} == --ssh ]]; then
   # sshd can close the channel without signalling a non-PTY command.
   owner=$$
-  (while IFS= read -r line; do :; done; kill -TERM "$owner") <&0 &
+  (
+    while IFS= read -t 30 -r line; do
+      case $line in
+        alive) ;;
+        done) [[ $mode == idp ]] && { touch "$work/browser-finished"; exit 0; }; break ;;
+        *) break ;;
+      esac
+    done
+    kill -TERM "$owner"
+  ) <&0 &
   children+=("$!")
   exec </dev/null
 fi

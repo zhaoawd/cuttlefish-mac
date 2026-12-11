@@ -1,5 +1,6 @@
 """Build and run a cf-qa acceptance case using the current checkout."""
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import select
 import shutil
 import subprocess
 import tempfile
+import threading
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARE = ROOT / ".local-cf/parity/share"
@@ -42,8 +44,34 @@ def run_browser(report):
     subprocess.run([*cli, "http://127.0.0.1:8943", "idp-revoke-secret-01", report], check=True)
 
 
+@contextmanager
+def keepalive(channel):
+    # A disconnected TCP forward may keep sshd's stdin open after the client dies.
+    stopped = threading.Event()
+    fd = channel.fileno()
+    os.set_blocking(fd, False)
+
+    def send():
+        while not stopped.is_set():
+            try:
+                os.write(fd, b"alive\n")
+            except BlockingIOError:
+                pass
+            except BrokenPipeError:
+                return
+            stopped.wait(5)
+
+    thread = threading.Thread(target=send)
+    thread.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        thread.join()
+
+
 def run_guest(case, dest, report):
-    # A dedicated SSH connection owns its forwards. Closing stdin releases the IdP fixture.
+    # A dedicated SSH connection owns its forwards and the guest heartbeat channel.
     ssh = ["ssh", "-T", "-F", str(SSH_CONFIG), "-o", "ControlPath=none", "-o", "ControlMaster=no"]
     if case == "idp":
         ssh += ["-o", "ExitOnForwardFailure=yes"]
@@ -55,7 +83,8 @@ def run_guest(case, dest, report):
         with report.open("xb") as out:
             with subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=out) as guest:
                 try:
-                    status = guest.wait()
+                    with keepalive(guest.stdin):
+                        status = guest.wait()
                 finally:
                     guest.stdin.close()
                 if status:
@@ -63,10 +92,12 @@ def run_guest(case, dest, report):
         return
     with subprocess.Popen(ssh, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as guest:
         try:
-            readable, _, _ = select.select([guest.stdout], [], [], 700)
-            if not readable or guest.stdout.readline().strip() != b"ready":
-                raise RuntimeError("IdP test gateway did not become ready")
-            run_browser(report)
+            with keepalive(guest.stdin):
+                readable, _, _ = select.select([guest.stdout], [], [], 700)
+                if not readable or guest.stdout.readline().strip() != b"ready":
+                    raise RuntimeError("IdP test gateway did not become ready")
+                run_browser(report)
+            os.write(guest.stdin.fileno(), b"done\n")
         finally:
             guest.stdin.close()
             if guest.wait() != 0:
