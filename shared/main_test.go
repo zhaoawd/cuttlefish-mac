@@ -450,6 +450,20 @@ func TestRevokeDuringUpload(t *testing.T) {
 	}
 	revoked := make(chan int, 1)
 	go func() { revoked <- s.revokeUser(admin.name, "logout") }()
+	// Let revocation remove authorization while the upload still holds its reservation.
+	for {
+		s.mu.Lock()
+		marked := admin.revoked
+		s.mu.Unlock()
+		if marked {
+			break
+		}
+		if time.Now().After(deadline) {
+			s.filesMu.Unlock()
+			t.Fatal("revocation did not overlap with the upload")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	s.filesMu.Unlock()
 	if err := <-uploaded; err != nil {
 		t.Fatal(err)
