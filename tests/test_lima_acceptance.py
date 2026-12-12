@@ -165,6 +165,116 @@ esac""")
                     self.assertEqual((self.home / "mounted").read_text().strip(), source)
                 self.assertFalse((self.home / "ran").exists())
 
+    def test_direct_io_loop_mount_and_failure_detach(self):
+        self.command("findmnt", 'cat "$HOME/mounted"')
+        self.command("sudo", """printf '%s\\n' "$*" >> "$HOME/sudo.log"
+case $1 in
+  losetup)
+    if [[ $2 == --find ]]; then
+      echo /dev/loop9
+    elif [[ $2 == -j ]]; then
+      echo /dev/loop9
+    fi
+    ;;
+  mount)
+    if [[ -e "$HOME/fail-mount" ]]; then exit 32; fi
+    echo "$4" > "$HOME/mounted"
+    ;;
+  umount) rm "$HOME/mounted" ;;
+  *) exit 2 ;;
+esac""")
+        (self.home / "mounted").unlink(missing_ok=True)
+        proc = self.run_case('touch "$HOME/ran"')
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((self.home / "ran").exists())
+        calls = (self.home / "sudo.log").read_text().splitlines()
+        self.assertIn(f"losetup --find --show --direct-io=on {self.home}/cf-validation.btrfs", calls)
+        self.assertIn(f"mount -o compress-force=zstd:1 /dev/loop9 {self.home}/cvd-qa", calls)
+        self.assertIn("losetup -d /dev/loop9", calls)
+        self.assertIn(f"umount {self.home}/cvd-qa", calls)
+
+        (self.home / "sudo.log").unlink()
+        (self.home / "ran").unlink()
+        (self.home / "fail-mount").touch()
+        proc = self.run_case('touch "$HOME/ran"')
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((self.home / "ran").exists())
+        fail_calls = (self.home / "sudo.log").read_text().splitlines()
+        self.assertIn("losetup -d /dev/loop9", fail_calls)
+
+    def test_prepare_shmem_hugepages_reclaim_and_compact_guards(self):
+        mem = self.home / "memroot"
+        for rel in ("proc", "sys/kernel/mm/transparent_hugepage", "sys/fs/cgroup", "proc/sys/vm"):
+            (mem / rel).mkdir(parents=True, exist_ok=True)
+        policy = mem / "sys/kernel/mm/transparent_hugepage/shmem_enabled"
+        meminfo = mem / "proc/meminfo"
+        buddy = mem / "proc/buddyinfo"
+        reclaim = mem / "sys/fs/cgroup/memory.reclaim"
+        compact = mem / "proc/sys/vm/compact_memory"
+        reclaim.touch()
+        compact.touch()
+        self.command("sudo", """if [[ $1 == -n ]]; then shift; fi
+if [[ $1 == tee ]]; then
+  target=$2
+  val=$(cat)
+  printf '%s=%s\\n' "$target" "$val" >> "$HOME/mem-ops.log"
+  if [[ $target == */memory.reclaim && -e "$HOME/post-reclaim-buddy" ]]; then
+    cp "$HOME/post-reclaim-buddy" "$CF_MEM_ROOT/proc/buddyinfo"
+  fi
+  exit 0
+fi
+exit 2""")
+        env = dict(self.env, CF_MEM_ROOT=str(mem))
+        low_buddy = (
+            "Node 0, zone DMA 0 0 0 0 0 0 0 0 0 10 500\n"
+            "Node 0, zone Normal 0 0 0 0 0 0 0 0 0 18 100\n"
+        )  # (10+18)*2 + (500+100)*4 = 2456 MiB
+        high_buddy = (
+            "Node 0, zone DMA 0 0 0 0 0 0 0 0 0 10 600\n"
+            "Node 0, zone Normal 0 0 0 0 0 0 0 0 0 20 250\n"
+        )  # (10+20)*2 + (600+250)*4 = 3460 MiB
+
+        def invoke():
+            (self.home / "mem-ops.log").unlink(missing_ok=True)
+            res = subprocess.run(
+                ["bash", "-c", f'set -euo pipefail; source "{self.fixture}/state.sh"; prepare_shmem_hugepages'],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            ops = self.home / "mem-ops.log"
+            return ops.read_text().splitlines() if ops.exists() else []
+
+        # 1. Healthy memory -> no reclaim and no compact
+        policy.write_text("always within_size advise never deny [force]\n")
+        meminfo.write_text("MemFree:         4194304 kB\nSwapTotal:             0 kB\n")
+        buddy.write_text(high_buddy)
+        self.assertEqual(invoke(), [])
+
+        # 2. Low MemFree + fragmented buddyinfo -> exact deficit reclaim + compact
+        meminfo.write_text("MemFree:         2617344 kB\nSwapTotal:             0 kB\n")  # 2556 MiB
+        buddy.write_text(low_buddy)
+        self.assertEqual(invoke(), [
+            f"{reclaim}={(3584 - 2556) * 1024 * 1024}",
+            f"{compact}=1",
+        ])
+
+        # 3. Low MemFree where reclaim yields sufficient order9+ -> reclaim only, no compact
+        (self.home / "post-reclaim-buddy").write_text(high_buddy)
+        buddy.write_text(low_buddy)
+        self.assertEqual(invoke(), [f"{reclaim}={(3584 - 2556) * 1024 * 1024}"])
+        (self.home / "post-reclaim-buddy").unlink()
+
+        # 4. shmem_enabled=[never] -> no-op
+        policy.write_text("always within_size advise [never] deny force\n")
+        buddy.write_text(low_buddy)
+        self.assertEqual(invoke(), [])
+
+        # 5. SwapTotal > 0 -> skips memory.reclaim so guest RAM cannot be swapped
+        policy.write_text("always within_size advise never deny [force]\n")
+        meminfo.write_text("MemFree:         2617344 kB\nSwapTotal:       1048576 kB\n")
+        buddy.write_text(high_buddy)
+        self.assertEqual(invoke(), [])
+
     def test_ssh_hangup_after_host_stage_is_removed(self):
         self.check_ssh_loss(hangup=True)
 

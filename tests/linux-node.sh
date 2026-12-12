@@ -30,7 +30,12 @@ if ! mountpoint -q "$target"; then
     truncate -s 32G "$volume"
     mkfs.btrfs -q -m single "$volume"
   fi
-  sudo mount -o loop,compress-force=zstd:1 "$volume" "$target"
+  loop_dev=$(sudo losetup --find --show --direct-io=on "$volume")
+  if ! sudo mount -o compress-force=zstd:1 "$loop_dev" "$target"; then
+    sudo losetup -d "$loop_dev" || true
+    exit 1
+  fi
+  sudo losetup -d "$loop_dev"
   sudo chown "$USER:$(id -gn)" "$target"
 fi
 source_device=$(findmnt -rn -o SOURCE --mountpoint "$target")

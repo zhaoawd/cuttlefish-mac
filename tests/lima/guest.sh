@@ -11,6 +11,7 @@ run2="$target/web-crosvm-02"
 policy=/sys/kernel/mm/transparent_hugepage/shmem_enabled
 adb_was_absent=0
 mount_attempted=0
+loop_dev=""
 restore=0
 old_policy=""
 staging=""
@@ -62,6 +63,9 @@ cleanup() {
       result=1
     fi
   fi
+  if [[ -n $loop_dev ]]; then
+    sudo losetup -d "$loop_dev" || result=1
+  fi
   if (( restore && ${#active_units[@]} )); then
     systemctl --user start "${active_units[@]}" || result=1
   fi
@@ -100,7 +104,10 @@ if [[ ${2:-} == --ssh ]]; then
 fi
 if ! mountpoint -q "$target"; then
   mount_attempted=1
-  sudo mount -o loop,compress-force=zstd:1 "$volume" "$target"
+  loop_dev=$(sudo losetup --find --show --direct-io=on "$volume")
+  sudo mount -o compress-force=zstd:1 "$loop_dev" "$target"
+  sudo losetup -d "$loop_dev"
+  loop_dev=""
 fi
 export CF_RUN="$run1" CF_RUN_1="$run1" CF_RUN_2="$run2" CF_LINUX_VM_MANAGER=crosvm CF_LINUX_ACCEL=kvm
 listener=$(ss -Hltn 'sport = :5037')
