@@ -2,6 +2,38 @@
 
 Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能评测见 [产品实施 TODO](TODO.md)。以下保留各项实验与验收记录。
 
+### 2026-12-12 IdP 异常退出和 `linux-2` 连续启动调查
+
+在 `52337c6` 的运行器上执行新增用例 `test_idp_browser_failure_distinguishes_clean_and_failed_teardown`。浏览器退出码为 23 时，运行器跳过 `done`，来宾将 EOF 视为断连并收到 TERM。即使恢复成功，调用方仍收到 `IdP guest setup or cleanup failed`。修复后，网关就绪的情况下，浏览器异常退出也会通知来宾结束。恢复成功时保留浏览器退出码，恢复失败时通过异常上下文保留浏览器异常。
+
+`7760bea` 在 Darwin/arm64 上使用 Python 3.12.13 和 3.14.5 分别运行 `python3 -B -m unittest discover -s tests -v`，每次 144 项，129 通过、15 条件跳过。[PR 检查](https://github.com/zhaoawd/cuttlefish-mac/actions/runs/48953981659) 中 Python 3.12 在 macOS 15 和 Ubuntu 24.04 各发现 144 项，分别跳过 15、17 项，其余通过。Go 四个包的竞态检测、静态检查和两个交叉构建目标均通过。
+
+从停止的专用 `cf-qa` 启动 Lima，依次执行 `bash tests/lima_cluster.sh <新报告>`、`bash tests/lima_idp_proxy.sh <新报告>`、`bash tests/lima_cluster.sh <新报告>`。各轮间保持 Lima 运行，每轮结束时两个 CVD 均停止。未改变 600 秒超时。独立 SSH 每 5 秒采集 Lima 的 `/proc/vmstat`、`/proc/pressure` 和主要 crosvm 进程的 `smaps_rollup`。另用 Android 事件日志和 CVD 的 `kernel.log`、`launcher.log` 区分就绪阶段。
+
+冷启动集群验收通过。测试 IdP 与 Chrome 的七项检查通过。两轮均生成 `ok=true` 报告，外层采样命令在验收结束后因向 zsh 只读变量 `status` 赋值返回 1。修正外层命令后，连续运行的集群验收在 `linux-2` 的 `launch_cvd` 等待 599.964 秒后失败。两个实例均正常关机，独立连接确认验收锁可获取、卷已卸载、ADB 无监听、服务与定时器均为 inactive。
+
+| 事件 | linux-1 | linux-2 |
+| --- | ---: | ---: |
+| `boot_progress_system_run`（Android 启动后秒数） | 11.022 | 135.183 |
+| `boot_progress_ams_ready`（Android 启动后秒数） | 14.068 | 218.782 |
+| 首条 `sys.boot_completed=1` 触发的 init 动作（内核日志秒数） | 20.049 | 409.778 |
+| `VIRTUAL_DEVICE_BOOT_STARTED`（Lima 本地时间） | 16:44:36 | 16:54:30 |
+| `VIRTUAL_DEVICE_BOOT_COMPLETED`（Lima 本地时间） | 16:44:37 | 超时前未记录 |
+
+`linux-2` 的 SystemUI 和电话进程均出现启动 ANR。16:52:37 发起的 ADB 复核已读到 `sys.boot_completed=1`。16:54:39 左右启动命令超时，16:54:45 才记录 `VIRTUAL_DEVICE_BOOT_PENDING: Bluetooth`。这次超时发生在 Android 设置启动属性之后、Cuttlefish 报告完成之前。蓝牙等待记录不能解释更早的多阶段延迟。
+
+在同一次 Lima 运行中，另用临时夹具在 `linux-1` 就绪后、`linux-2` 启动前向 `/proc/sys/vm/compact_memory` 写入一次 `1`。第二实例仍出现 SystemUI 和电话进程启动 ANR。内核日志在 355.162 秒记录首条启动完成属性触发的 init 动作，441.251 秒记录 `VIRTUAL_DEVICE_BOOT_STARTED`，443.687 秒记录 `VIRTUAL_DEVICE_BOOT_COMPLETED`。按启动命令前后读取的整秒时间戳计算，`cvd 2 start` 耗时约 464 秒，集群用例通过。
+
+| 集群实验 | 第二实例 crosvm 启动后 16–20 秒的 `ShmemPmdMapped` | Lima 全节点 `thp_file_fallback` 增量 | 结果 |
+| --- | ---: | ---: | --- |
+| 冷启动 | 2746 MiB | 199 | 通过 |
+| 连续运行，IdP 验收后 | 2090 MiB | 610 | 超时 |
+| 连续运行，单次内存规整后 | 2082 MiB | 616 | 通过 |
+
+三轮的 `oom_kill` 增量均为 0。超时轮的 Lima CPU、内存和 I/O 压力 `some avg10` 采样最大值分别为 4.45%、0.00%、0.20%。这些指标只覆盖外层 Linux。两次连续运行时映射量接近，结果不同。启动缓慢的根本原因未查明。大页映射减少与启动变慢有关的解释仍是待验证假设。下一步可在固定预热顺序下重复对照，核实各轮实际映射量是否拉开差距，并分别计时 Android 启动及 Cuttlefish 完成事件。保留原启动超时和内存策略。
+
+报告和采样保存在本机 `.local-cf/lan-test/boot-investigation-1797064802792/`（`cold.json`、`idp.json`、`warm.log`、`warm-markers.log`、`warm-end.log`、`warm-stop.log`、`compact.log`、`compact-end.log`、`*.samples`）。结束后核对两个 CVD 已停止、数据卷已卸载、网关服务和节点报告定时器均为 inactive，节点仅监听 DNS 和 SSH。关闭 `cf-qa` 后 `limactl list` 显示 `Stopped`。
+
 ### 2026-12-11 至 12 日 Lima 失败退出恢复复验
 
 | 检查 | 实验设置与结果 |
