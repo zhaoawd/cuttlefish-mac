@@ -277,6 +277,39 @@ raise SystemExit(17)
             self.assertEqual([(f.name, f.read_text()) for f in files],
                              [("multi_isolation_marker", "pre-existing")])
 
+    def test_idp_browser_failure_distinguishes_clean_and_failed_teardown(self):
+        handshake = (FIXTURES / "idp.sh").read_text()
+        tail = handshake[handshake.index("printf '%s\\n' ready"):]
+        popen = subprocess.Popen
+
+        def run_local(cmd, **kwargs):
+            self.assertEqual(cmd[-2:], ["idp", "--ssh"])
+            return popen(["bash", self.fixture / "guest.sh", "idp", "--ssh"],
+                         env=self.env, stderr=subprocess.DEVNULL, **kwargs)
+
+        browser_error = subprocess.CalledProcessError(23, ["node", "shared_idp.cjs"])
+        for cleanup_ok in (True, False):
+            with self.subTest(cleanup_ok=cleanup_ok):
+                (self.home / "no-op-start").unlink(missing_ok=True)
+                (self.home / "linux-1").write_text("ready")
+                (self.home / "cf-shared.service").touch()
+                body = "cvd 1 stop\n"
+                if not cleanup_ok:
+                    body += 'touch "$HOME/no-op-start"\n'
+                (self.fixture / "idp.sh").write_text(body + tail)
+                with patch.object(runner.subprocess, "Popen", side_effect=run_local), \
+                     patch.object(runner, "run_browser", side_effect=browser_error):
+                    if cleanup_ok:
+                        with self.assertRaises(subprocess.CalledProcessError) as ctx:
+                            runner.run_guest("idp", self.fixture, self.home / "report.json")
+                        self.assertEqual(ctx.exception.returncode, 23)
+                        self.assert_initial_state()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "IdP guest setup or cleanup failed") as ctx:
+                            runner.run_guest("idp", self.fixture, self.home / "report.json")
+                        self.assertIs(ctx.exception.__context__, browser_error)
+                        self.assertFalse((self.home / "linux-1").exists())
+
 
 @unittest.skipUnless(os.environ.get("CF_TEST_LIMA_DISCONNECT") == "1", "requires dedicated idle cf-qa guest")
 class LimaTransportTests(unittest.TestCase):

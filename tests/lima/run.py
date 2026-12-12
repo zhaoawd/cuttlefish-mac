@@ -96,8 +96,15 @@ def run_guest(case, dest, report):
                 readable, _, _ = select.select([guest.stdout], [], [], 700)
                 if not readable or guest.stdout.readline().strip() != b"ready":
                     raise RuntimeError("IdP test gateway did not become ready")
-                run_browser(report)
-            os.write(guest.stdin.fileno(), b"done\n")
+                try:
+                    run_browser(report)
+                finally:
+                    # EOF without "done" tells the guest to abort with TERM,
+                    # which would mask a browser failure even after clean teardown.
+                    try:
+                        os.write(guest.stdin.fileno(), b"done\n")
+                    except (BrokenPipeError, BlockingIOError):
+                        pass  # Closing stdin and checking SSH status below still applies.
         finally:
             guest.stdin.close()
             if guest.wait() != 0:
