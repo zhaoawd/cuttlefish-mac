@@ -2,6 +2,30 @@
 
 Web 共享版与 Mac 个人版的功能清单、分阶段实施计划和性能评测见 [产品实施 TODO](TODO.md)。以下保留各项实验与验收记录。
 
+### 2026-12-12 `linux-2` 大页回退因果验证与两层修复
+
+在专用 `cf-qa`（6 vCPU、10 GiB RAM、Debian 13 ARM64 `6.12.118+deb13-cloud-arm64`，嵌套 KVM）上补做三轮 A-B-A 因果对照（`force1 → never1 → force2`）。三轮均在 `linux-1` 就绪后执行相同的 `sync` + `drop_caches=1`（使 `linux-2` 启动前 `MemFree` 稳定在 `6053–6092 MiB`、order 9–10 连续空闲块超 `4000 MiB`），唯一变量为 `linux-2` 启动前的 `shmem_enabled`：
+
+| 轮次 | `linux-2` 策略 | 启动前 `MemFree` | `linux-2` 大页映射 | `compact_stall` 增量 | `boot_progress_pms_ready` | Android `boot_completed` | 命令耗时 | 结果 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `force1` | `force` | 6092 MiB | `3072 / 3072 MiB` | `+2` | 13.01 s | 22.52 s | 33.55 s | 通过（0 ANR） |
+| `never1` | `never` | 6053 MiB | `0 / 3072 MiB` | `+0` | 431.72 s | 未到达 | 600.06 s | 超时 |
+| `force2` | `force` | 6065 MiB | `3072 / 3072 MiB` | `+1` | 13.14 s | 22.62 s | 32.98 s | 通过（0 ANR） |
+
+`never1` 全程 `oom_kill = 0`、`compact_stall = +0`、内存 PSI `0.0%`、I/O PSI `0.29%`（低于两轮 `force` 的 `1.09–1.17%`），2 vCPU 持续打满 `190%`，直接证实来宾 RAM 失去 2 MiB 大页映射并回退为 4 KiB 页本身即足以复现 600 秒启动超时。
+
+进一步核查与 6.12 内核微实验排除了四条路线：`crosvm` 原生不支持 `hugetlbfs` / `MFD_HUGETLB`；`defrag=always` 与 `MADV_HUGEPAGE`（`crosvm --hugepages`）在 4 GiB 文件缓存占用下仍发生回退（`2858–2966 / 3072 MiB`）；单用 `compact_memory` 在 `MemFree ~2.5 GiB` 时规整失败；仅对 13 个 QA 文件调用 `POSIX_FADV_DONTNEED` 在第 2 轮即因非 QA 页缓存碎片退化至 201.30 秒并出现 ANR。
+
+`72d6099` 落地两层修复：
+1. `tests/lima/guest.sh`、`shared/lima-node.sh`、`tests/linux-node.sh` 挂载 `cf-validation.btrfs` 时改用 `losetup --find --show --direct-io=on`（挂载后立即 `losetup -d` 设为 `AUTOCLEAR`，并在失败或 `TERM` 路径回收 `loop_dev`），消除外层 ext4 双重页缓存。
+2. `tests/lima/state.sh` 与 `shared/lima-node.sh` 在 `shmem_enabled=[force]` 且 `SwapTotal=0` 时，启动实例前若 `MemFree < 3584 MiB` 则按缺口字节写入 `/sys/fs/cgroup/memory.reclaim`（仅回收最冷文件页，保留热缓存），若 `/proc/buddyinfo` 的 order ≥ 9 连续大页块仍 `< 3200 MiB` 再触发一次 `/proc/sys/vm/compact_memory`。
+
+在持续挂载压测（两轮之间不卸载 Btrfs）中，仅用 `direct-io=on` 的第 2 轮因 Btrfs 内部页缓存回退至 `2680 / 3072 MiB`、耗时 `114.29 s`；叠加第二层按需回收 `1.03 GiB` 冷页与规整后，连续大页块由 `2456 MiB` 恢复至 `3102 MiB`，`linux-2` 保持 `3050 / 3072 MiB` 大页与 `29.65 s` 启动（`PSI IO = 0.18%`，`linux-1` ADB 延迟 `59–66 ms`）。实验记录位于本机忽略目录 `.local-cf/lan-test/boot-causal-20261212/` 与 `.local-cf/lan-test/boot-fix-20261212/`。
+
+修复后验证：
+- 离线单测（Darwin/arm64）：`python3 -B -m unittest discover -s tests -v` 发现 146 项，130 项通过、16 项按条件跳过（含新增 `direct-io` 挂载/失败解绑与 `prepare_shmem_hugepages` 边界用例）。
+- `cf-qa` 同会话连续 3 轮正式入口回归：`bash tests/lima_cluster.sh`（1m10s）→ `bash tests/lima_multi_instance.sh`（1m47s，`linux-1` 30 s、`linux-2` 29 s、`linux-1` 热重启 30.63 s 且 `linux-2` 零中断）→ `bash tests/lima_cluster.sh`（1m08s）均通过；另单独复跑 `bash tests/lima_idp_proxy.sh`（44 s，7 项浏览器与撤权检查通过，首帧媒体 1562 ms，撤权断开 6 ms）。报告保存在本机 `.local-cf/lan-test/verify-fix-20261212/`。结束后均核对节点无残留挂载、loop 设备或进程并正常关闭 `cf-qa` 至 `Stopped`。
+
 ### 2026-12-12 IdP 异常退出和 `linux-2` 连续启动调查
 
 在 `52337c6` 的运行器上执行新增用例 `test_idp_browser_failure_distinguishes_clean_and_failed_teardown`。浏览器退出码为 23 时，运行器跳过 `done`，来宾将 EOF 视为断连并收到 TERM。即使恢复成功，调用方仍收到 `IdP guest setup or cleanup failed`。修复后，网关就绪的情况下，浏览器异常退出也会通知来宾结束。恢复成功时保留浏览器退出码，恢复失败时通过异常上下文保留浏览器异常。
